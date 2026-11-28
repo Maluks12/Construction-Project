@@ -31,7 +31,7 @@ export default async function NewIncidentPage() {
         // Made up here, once, so submitting twice can't create two incidents.
         incidentId={randomUUID()}
         version={1}
-        types={incidentTypes(regime?.code)}
+        types={await incidentTypes(site.id, regime?.code)}
         initial={{ occurred_at: now, employer_aware_at: now, location: "", description: "", types: [], people: [], evidence_ids: [] }}
       />
     </>

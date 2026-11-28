@@ -1,9 +1,14 @@
-// Regime facts the API documents but doesn't serve yet.
+// A regime's incident types.
 //
-// docs/api/incidents.md lists a regime's incident types as a table (there is
-// no endpoint for them), so that table is copied here (and in web/src/lib/regime.ts), keyed by the regime
-// code from GET /v1/sites/:siteId/checklists. A new regime or a changed type
-// list needs this file updated to match the doc.
+// The API serves them only in the sync reference bundle
+// (GET /v1/sync/sites/:siteId/reference, part incident_types,
+// docs/api/sync.md), which the sync keeps on the phone for each site's
+// regime. Until the first sync has run, the copy below stands in: the table
+// in docs/api/incidents.md (also in web/src/lib/regime.ts), keyed by the
+// regime code from GET /v1/sites/:siteId/checklists.
+
+import { referencePart } from "./offline";
+import type { IncidentType } from "./types";
 
 export type IncidentTypeDef = { key: string; label: string; reportable: boolean };
 
@@ -28,8 +33,10 @@ const BY_REGIME: Record<string, IncidentTypeDef[]> = {
   za_construction_2014: ZA_CONSTRUCTION_2014,
 };
 
-// [] for a regime this dashboard doesn't know: the form then says so instead
+// [] for a regime with none and no copy here: the form then says so instead
 // of offering another regime's types.
-export function incidentTypes(regimeCode: string | undefined): IncidentTypeDef[] {
+export function incidentTypes(siteId: string | undefined, regimeCode: string | undefined): IncidentTypeDef[] {
+  const held = siteId ? referencePart(siteId, "incident_types") : undefined;
+  if (Array.isArray(held)) return (held as IncidentType[]).map(({ key, label, reportable }) => ({ key, label, reportable }));
   return (regimeCode && BY_REGIME[regimeCode]) || [];
 }

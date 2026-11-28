@@ -19,6 +19,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path } from "react-native-svg";
 
+import { useOfflineStatus, type OfflineStatus } from "@/lib/offline";
 import { C, F, ICONS, TONES, type Tone } from "@/theme";
 
 export function Icon({ name, size = 22, color = C.ink, width = 2 }: { name: keyof typeof ICONS; size?: number; color?: string; width?: number }) {
@@ -229,12 +230,47 @@ export function Screen({
         </View>
         {typeof sub === "string" ? <Text style={s.headerSub}>{sub}</Text> : sub}
       </View>
+      <SyncBar />
       <ScrollView style={s.grow} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
         {children}
       </ScrollView>
       {footer ? <View style={[s.footer, { paddingBottom: Math.max(insets.bottom, 12) }]}>{footer}</View> : null}
       {tab ? <TabBar active={tab} /> : null}
     </View>
+  );
+}
+
+// The one thing about sending that most needs saying, under every screen's
+// header (SYNC). Tapping it opens the Outbox.
+function syncLine(st: OfflineStatus): { tone: Tone; text: string } | null {
+  if (!st.ready) return null;
+  if (st.clockOff && st.clockOffsetMs !== null) {
+    const min = Math.round(Math.abs(st.clockOffsetMs) / 60_000);
+    return { tone: "bad", text: `This phone's clock is ${min} min ${st.clockOffsetMs < 0 ? "fast" : "slow"}. Set it right before you capture: wrong times are refused.` };
+  }
+  if (st.needsYou > 0) return { tone: "bad", text: `${st.needsYou} ${st.needsYou === 1 ? "record needs" : "records need"} you in the Outbox.` };
+  if (st.sessionEndsAt !== null) {
+    const hours = (st.sessionEndsAt - Date.now()) / 3_600_000;
+    if (hours < 24) return { tone: "warn", text: `Your sign-in ends in ${Math.max(0, Math.floor(hours))} h. Sign out and in again before you go without signal.` };
+  }
+  if (st.sync.online === false) {
+    return st.toSend > 0
+      ? { tone: "warn", text: `No signal. ${st.toSend} waiting to send; nothing is lost.` }
+      : { tone: "neutral", text: "No signal: showing what's on this phone." };
+  }
+  if (st.toSend > 0) return { tone: "neutral", text: st.sync.running ? `Sending ${st.toSend}…` : `${st.toSend} waiting to send.` };
+  return null;
+}
+
+function SyncBar() {
+  const st = useOfflineStatus();
+  const router = useRouter();
+  const line = syncLine(st);
+  if (!line) return null;
+  return (
+    <Pressable accessibilityRole="button" accessibilityHint="Opens the Outbox" onPress={() => router.push("/outbox")} style={[s.syncBar, { backgroundColor: TONES[line.tone].bg }]}>
+      <Text style={[s.syncText, { color: TONES[line.tone].fg }]}>{line.text}</Text>
+    </Pressable>
   );
 }
 
@@ -261,6 +297,8 @@ export function Loading({ error, onRetry }: { error?: string; onRetry?: () => vo
 }
 
 const s = StyleSheet.create({
+  syncBar: { paddingHorizontal: 16, paddingVertical: 9 },
+  syncText: { fontFamily: F.semi, fontSize: 13 },
   grow: { flex: 1 },
   gap: { gap: 12 },
   spinner: { marginTop: 40 },

@@ -29,11 +29,14 @@ const LINKS: { href: string; label: string; match?: string[] }[] = [
   { href: "/team", label: "Team & billing" },
 ];
 
-export function Nav() {
+// The first-run set-up (ONBOARD): owners and SHE officers only.
+const SETUP = { href: "/setup", label: "Set-up" };
+
+export function Nav({ setup = false }: { setup?: boolean }) {
   const pathname = usePathname();
   return (
     <nav aria-label="Main" className="flex flex-col gap-0.5">
-      {LINKS.map(({ href, label, match }) => {
+      {(setup ? [...LINKS, SETUP] : LINKS).map(({ href, label, match }: { href: string; label: string; match?: string[] }) => {
         const active = [href, ...(match ?? [])].some(
           (p) => pathname === p || pathname.startsWith(p + "/"),
         );

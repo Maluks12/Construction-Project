@@ -6,7 +6,7 @@ import Link from "next/link";
 import { PhotoButton } from "@/components/photo";
 import { Forbidden, NoSite } from "@/components/states";
 import { Alert, Badge, Card, EmptyState, PageHeader, Row, Tabs, type Tone } from "@/components/ui";
-import { getAction, getMe, listActions, listFindings } from "@/lib/data";
+import { getAction, getMe, listActions, listFindings, listMembers } from "@/lib/data";
 import { formatDateOnly, formatWhen, label, shortId } from "@/lib/format";
 import { can, currentSite, sitePeople } from "@/lib/site";
 import type { ActionRequestKind, ActionState, ActionSummary, Finding, Severity } from "@/lib/types";
@@ -30,6 +30,9 @@ const DEFAULT_DAYS: Record<Severity, number> = { low: 14, medium: 7, high: 1, cr
 const TABS = {
   open: { label: "Open", states: ["open", "awaiting_verification"] },
   overdue: { label: "Overdue", states: ["overdue"] },
+  // ONBOARD: still open, but the owner can no longer act on it (suspended,
+  // removed, moved to another role, or taken off the site).
+  needs_owner: { label: "Needs a new owner", states: ["open", "overdue", "awaiting_verification"] },
   unactioned: { label: "No action yet", states: [] },
   waived: { label: "Waived", states: [] },
   closed: { label: "Closed", states: ["closed", "closed_late", "cancelled"] },
@@ -37,6 +40,9 @@ const TABS = {
 // Tabs that list findings rather than actions.
 const FINDING_TABS: string[] = ["unactioned", "waived"];
 type TabKey = keyof typeof TABS;
+
+const OPEN_STATES: ActionState[] = ["open", "overdue", "awaiting_verification"];
+const needsOwner = (a: ActionSummary) => !a.owner_eligible && OPEN_STATES.includes(a.state);
 
 const findingKey = (inspectionId: string, itemKey: string) => `${inspectionId}:${itemKey}`;
 
@@ -57,12 +63,14 @@ export default async function ActionsPage({ searchParams }: PageProps<"/actions"
   const actionId = typeof sp.action === "string" ? sp.action : null;
   const findingParam = typeof sp.finding === "string" ? sp.finding : null;
 
-  const [actions, findings, people, me, selected] = await Promise.all([
+  const [actions, findings, people, me, selected, active] = await Promise.all([
     listActions(site.id),
     listFindings(site.id),
     sitePeople(site.id),
     getMe(),
     actionId ? getAction(site.id, actionId) : null,
+    // Who an action can be given to (owners and SHE officers can list them).
+    listMembers("active"),
   ]);
   if (actions === "forbidden" || findings === "forbidden") return <Forbidden title="Findings & corrective actions" />;
 
@@ -70,16 +78,24 @@ export default async function ActionsPage({ searchParams }: PageProps<"/actions"
   const unactioned = findings.filter((f) => f.coverage === "unactioned");
   const waived = findings.filter((f) => f.coverage === "waived" && f.waiver_id);
   const canWaive = await can("waive_findings");
-  const inTab = (key: TabKey) => actions.filter((a) => (TABS[key].states as ActionState[]).includes(a.state));
+  const inTab = (key: TabKey) =>
+    actions.filter((a) => (TABS[key].states as ActionState[]).includes(a.state) && (key !== "needs_owner" || needsOwner(a)));
   const rows = FINDING_TABS.includes(tab) ? [] : inTab(tab);
   const selectedFinding = findingParam ? byKey.get(findingParam) : undefined;
 
-  // People an action can be given to. A supervisor can't list the site's
-  // members, so they can only pick themselves.
+  // People an action can be given to: the rule raise and reassign use, an
+  // active owner or SHE officer, or an active supervisor on this site
+  // (actions.md). A supervisor can't list members, so they can only pick
+  // themselves.
+  const onSite = new Set(people.members.map((m) => m.user_id));
   const owners: OwnerOption[] = [
     { id: me.user_id, name: "Me" },
-    ...people.members
-      .filter((m) => m.user_id !== me.user_id && ["owner", "she_officer", "supervisor"].includes(m.role))
+    ...(active === "forbidden" ? [] : active)
+      .filter(
+        (m) =>
+          m.user_id !== me.user_id &&
+          (m.role === "owner" || m.role === "she_officer" || (m.role === "supervisor" && onSite.has(m.user_id))),
+      )
       .map((m) => ({ id: m.user_id, name: m.full_name })),
   ];
 
@@ -99,12 +115,15 @@ export default async function ActionsPage({ searchParams }: PageProps<"/actions"
       <div className="flex flex-wrap items-start gap-5">
         <Card flush className="min-w-0 flex-[999_1_620px]">
           <Tabs
-            tabs={(Object.keys(TABS) as TabKey[]).map((key) => ({
-              href: `/actions?tab=${key}`,
-              label: TABS[key].label,
-              count: key === "unactioned" ? unactioned.length : key === "waived" ? waived.length : inTab(key).length,
-              active: tab === key,
-            }))}
+            tabs={(Object.keys(TABS) as TabKey[])
+              // Shown only when it has something in it (or is open).
+              .filter((key) => key !== "needs_owner" || tab === key || inTab(key).length > 0)
+              .map((key) => ({
+                href: `/actions?tab=${key}`,
+                label: TABS[key].label,
+                count: key === "unactioned" ? unactioned.length : key === "waived" ? waived.length : inTab(key).length,
+                active: tab === key,
+              }))}
           />
           {tab === "unactioned" ? (
             unactioned.length === 0 ? (
@@ -191,6 +210,7 @@ export default async function ActionsPage({ searchParams }: PageProps<"/actions"
                         <td>
                           {people.who(a.owner_id)}
                           {a.responsible_party && <div className="text-xs text-muted">{a.responsible_party}</div>}
+                          {needsOwner(a) && <div className="mt-1"><Badge tone="bad">Needs a new owner</Badge></div>}
                         </td>
                         <td className="whitespace-nowrap">{formatDateOnly(a.due_on)}</td>
                         <td><Badge tone={STATE_TONE[a.state]}>{label(a.state)}</Badge></td>
@@ -217,6 +237,14 @@ export default async function ActionsPage({ searchParams }: PageProps<"/actions"
                 {people.who(selected.owner_id)}, due by the end of {formatDateOnly(selected.due_on)}.
                 {selected.description && ` ${selected.description}`}
               </p>
+              {needsOwner(selected) && (
+                <div className="mt-3">
+                  <Alert tone="warn">
+                    Needs a new owner: {people.who(selected.owner_id)} can no longer act on it (suspended, removed, in
+                    another role or off this site). Nothing is reassigned automatically: reassign it below.
+                  </Alert>
+                </div>
+              )}
 
               <h3 className="mt-4 border-t border-line-soft pt-3.5 text-sm font-semibold">Close-outs</h3>
               <p className="mt-1 text-[13px] text-muted">

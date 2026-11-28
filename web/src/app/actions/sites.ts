@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
 import { ApiError, api } from "@/lib/api";
-import type { Location, Site } from "@/lib/types";
+import type { CreateLocationRequest, Location, LocationKind, Site, UpdateLocationRequest } from "@/lib/types";
 
 import type { FormState } from "./state";
 
@@ -73,6 +73,15 @@ export async function archiveSite(_: FormState, form: FormData): Promise<FormSta
   redirect("/sites");
 }
 
+// A location's place among its siblings (ONBOARD, docs/api/locations.md):
+// blank is none; otherwise a whole number, which the API checks is 0-9999.
+const BAD_POSITION = "Write the order as a whole number from 0 to 9999, or leave it empty.";
+function positionOf(raw: string): number | null | undefined {
+  if (raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
 export async function createLocation(
   _: FormState,
   form: FormData,
@@ -81,34 +90,42 @@ export async function createLocation(
   const name = field(form, "name");
   const kind = field(form, "kind");
   const parentId = field(form, "parent_id");
+  const rawPosition = field(form, "position");
+  const values = { name, kind, parent_id: parentId, position: rawPosition };
+  const position = positionOf(rawPosition);
+  if (position === undefined) return { error: BAD_POSITION, values };
 
+  const body: CreateLocationRequest = { name, kind: kind as LocationKind, parent_id: parentId || null, position };
   const result = await attempt(
-    () =>
-      api<Location>(`${sitePath(siteId)}/locations`, {
-        method: "POST",
-        body: { name, kind, parent_id: parentId || null },
-      }),
-    { name, kind, parent_id: parentId },
+    () => api<Location>(`${sitePath(siteId)}/locations`, { method: "POST", body }),
+    values,
   );
   if (result?.ok) revalidatePath(`/sites/${siteId}`);
   return result;
 }
 
-export async function renameLocation(
+// Renames and/or reorders a location: the PATCH takes name, position or
+// both, and an empty order clears the position.
+export async function updateLocation(
   _: FormState,
   form: FormData,
 ): Promise<FormState> {
   const siteId = field(form, "site_id");
   const locationId = field(form, "location_id");
   const name = field(form, "name");
+  const rawPosition = field(form, "position");
+  const values = { name, position: rawPosition };
+  const position = positionOf(rawPosition);
+  if (position === undefined) return { error: BAD_POSITION, values };
 
+  const body: UpdateLocationRequest = { name, position };
   const result = await attempt(
     () =>
-      api<Location>(
-        `${sitePath(siteId)}/locations/${encodeURIComponent(locationId)}`,
-        { method: "PATCH", body: { name } },
-      ),
-    { name },
+      api<Location>(`${sitePath(siteId)}/locations/${encodeURIComponent(locationId)}`, {
+        method: "PATCH",
+        body,
+      }),
+    values,
   );
   if (result?.ok) revalidatePath(`/sites/${siteId}`);
   return result;

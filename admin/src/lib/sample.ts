@@ -74,11 +74,11 @@ export const signups = [
   { org: "Botha Steel", who: "Pieter Botha", when: "Fri 2 Oct", state: "Paying", tone: "ok" as Tone },
 ];
 
+// The services the API has no health check for yet. The API, database,
+// worker and phone sync rows come live from /healthz and /healthz/jobs
+// (lib/data.ts).
 export const services = [
-  { name: "API", detail: "construction_db · /healthz", state: "Up", tone: "ok" as Tone },
-  { name: "Database", detail: "PostgreSQL 16 · migrations at 000019", state: "Up", tone: "ok" as Tone },
   { name: "Evidence storage", detail: "S3 af-south-1 · Object Lock", state: "Up", tone: "ok" as Tone },
-  { name: "Worker", detail: "Reminders, audit packs", state: "2 failing jobs", tone: "warn" as Tone },
   { name: "SMS provider", detail: "Invites and reminders", state: "Degraded", tone: "warn" as Tone },
 ];
 

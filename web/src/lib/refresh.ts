@@ -2,6 +2,8 @@
 //
 // The Go API treats a refresh token that comes back a second time as stolen
 // and revokes the whole session (reuse detection in auth.Service.Refresh).
+// Since SYNC an exact repeat within 5 minutes, before the new token is used,
+// gets the same pair back instead; later reuse still revokes.
 // A browser easily sends the same old token twice: several tabs, or a page
 // plus its prefetches, all arrive before the new cookie is stored. So:
 //   - concurrent calls for one token share a single request (inflight), and

@@ -5,6 +5,7 @@ import { StyleSheet, View } from "react-native";
 
 import { Button, Card, Chip, Field, H, Loading, Muted, Notice, Pill, Row, Screen, T } from "@/components/ui";
 import { api, sitePath } from "@/lib/api";
+import { deviceId } from "@/lib/device";
 import { formatTime, formatWhen, now, sastDay } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import { message, useLoad } from "@/lib/use-load";
@@ -52,6 +53,7 @@ export default function Toolbox() {
         topic: topicKey ? null : ownTopic.trim(),
         presenter_name: name,
         started_at: now(),
+        device_id: deviceId(),
       };
       await api<Talk>(sitePath(site.id, `/toolbox-talks/${talkId}`), { method: "PUT", body });
       const id = talkId;

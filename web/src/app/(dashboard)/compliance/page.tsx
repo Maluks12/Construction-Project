@@ -36,6 +36,12 @@ function ItemRow({ category, item }: { category: ComplianceCategory; item: Compl
               {item.warnings.map((w) => <Badge key={w} tone="bad">{label(w)}</Badge>)}
             </div>
           )}
+          {/* ONBOARD: on actions and close-outs, the owner can no longer act on it. */}
+          {item.owner_eligible === false && (
+            <div className="mt-1">
+              <Badge tone="bad">Needs a new owner</Badge>
+            </div>
+          )}
           {item.note && <p className="mt-1 text-xs text-warn">{item.note}</p>}
         </div>
         {item.colour && <Badge tone={COLOUR_TONE[item.colour]}>{colourLabel(item.colour)}</Badge>}

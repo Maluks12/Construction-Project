@@ -26,7 +26,10 @@ export default function SyncConflictsPage() {
         title="Sync conflicts"
         description="Records a phone sent that the server couldn't accept as they were. Nothing is lost: each one is kept until someone decides."
       />
-      <SampleBanner needs="the offline sync API (SYNC)" />
+      {/* SYNC shipped without a list of conflicts on the server: each one goes back to the
+          phone that sent it, in its push results, and is settled in that phone's Outbox.
+          Diary conflicts already show on the diary. A list here needs a backend endpoint. */}
+      <SampleBanner needs="a server-side list of sync conflicts: today each conflict goes back to the phone that sent it and is settled in its Outbox" />
       <div className="flex flex-wrap items-start gap-5">
         <Card flush className="flex-[1_1_340px]" title="Waiting for a decision · 3">
           {syncConflicts.map((c, i) => (

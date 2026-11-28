@@ -24,7 +24,7 @@ export default async function IncidentsPage({ searchParams }: PageProps<"/incide
     sitePeople(site.id),
   ]);
   if (incidents === "forbidden") return <Forbidden title="Incident register" />;
-  const types = incidentTypes(regime?.code);
+  const types = await incidentTypes(site.id, regime?.code);
 
   return (
     <>

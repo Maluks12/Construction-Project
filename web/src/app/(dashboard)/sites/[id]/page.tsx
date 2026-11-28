@@ -5,10 +5,11 @@ import { notFound } from "next/navigation";
 import { archiveSite, removeSiteMember } from "@/app/actions/sites";
 import { InlineAction } from "@/components/client";
 import { Alert, Badge, Card, EmptyState, PageHeader } from "@/components/ui";
-import { getSite, listLocations, listPendingInvites, listSiteMembers, listSites } from "@/lib/data";
+import { getSite, listLocations, listMembers, listSiteMembers } from "@/lib/data";
 import { ROLE_LABELS, formatDate } from "@/lib/format";
+import { MEMBER_STATUS_LABELS, MEMBER_STATUS_TONE } from "@/lib/members";
 import { can } from "@/lib/site";
-import type { Location, SiteMember } from "@/lib/types";
+import type { Location, Member, SiteMember } from "@/lib/types";
 
 import { AddMemberForm, type PersonOption } from "./add-member-form";
 import { EditSiteForm } from "./edit-site-form";
@@ -28,11 +29,16 @@ export default async function SitePage({ params }: PageProps<"/sites/[id]">) {
   // manage_sites (GET /v1/me): owners and SHE officers. The members list is
   // limited to them, so others don't ask for it.
   const canManage = await can("manage_sites");
-  const [locations, members] = await Promise.all([
+  const [locations, members, team] = await Promise.all([
     listLocations(id),
     canManage ? listSiteMembers(id) : ("forbidden" as const),
+    // Everyone but the removed (GET /v1/members, ONBOARD): who can be added,
+    // and who on this site is suspended.
+    canManage ? listMembers() : ("forbidden" as const),
   ]);
-  const addable = canManage && members !== "forbidden" ? await peopleToAdd(id, members) : [];
+  const everyone = team === "forbidden" ? [] : team;
+  const statusOf = new Map(everyone.map((m) => [m.user_id, m.status]));
+  const addable = canManage && members !== "forbidden" ? peopleToAdd(members, everyone) : [];
 
   return (
     <>
@@ -82,7 +88,12 @@ export default async function SitePage({ params }: PageProps<"/sites/[id]">) {
                 {members.map((m) => (
                   <li key={m.user_id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{m.full_name}</p>
+                      <p className="flex items-center gap-2 text-sm font-medium">
+                        <span className="truncate">{m.full_name}</span>
+                        {statusOf.get(m.user_id) === "suspended" && (
+                          <Badge tone={MEMBER_STATUS_TONE.suspended}>{MEMBER_STATUS_LABELS.suspended}</Badge>
+                        )}
+                      </p>
                       <p className="truncate text-xs text-muted">
                         {ROLE_LABELS[m.role] ?? m.role} · {m.email ?? m.mobile ?? "No contact"}
                       </p>
@@ -143,12 +154,12 @@ function LocationTree({
   // A child whose parent isn't in the list is shown at the top level.
   const roots = locations.filter((l) => !l.parent_id || !ids.has(l.parent_id));
 
+  // In the API's order (ONBOARD): by position, numbered ones first, then by
+  // name. The list is flat and sorted that way, so it holds within each
+  // parent.
   const render = (items: Location[], depth: number) => (
     <ul className={depth ? "ml-5 border-l border-line pl-3" : "divide-y divide-line"}>
-      {items
-        .slice()
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((loc) => (
+      {items.map((loc) => (
           <li key={loc.id} className="py-1.5">
             <LocationRow
               location={loc}
@@ -165,34 +176,19 @@ function LocationTree({
   return render(roots, 0);
 }
 
-// Everyone the dashboard can name who isn't on this site yet: members of the
-// organisation's other sites, and people invited who haven't accepted (an
-// invitee already has the membership the API needs). Supervisors first.
-async function peopleToAdd(siteId: string, members: SiteMember[]): Promise<PersonOption[]> {
+// Who can be added: the organisation's members who aren't on this site,
+// leaving out the suspended (they can't sign in). Someone invited who hasn't
+// accepted can be added already: the invite made their membership.
+// Supervisors first, as they're the ones a site list is for.
+function peopleToAdd(members: SiteMember[], everyone: Member[]): PersonOption[] {
   const here = new Set(members.map((m) => m.user_id));
-  const [sites, invites] = await Promise.all([listSites(), listPendingInvites()]);
-  const others = await Promise.all(
-    sites.filter((s) => s.id !== siteId && s.status !== "archived").map((s) => listSiteMembers(s.id)),
-  );
-  const people = new Map<string, PersonOption & { supervisor: boolean }>();
-  for (const list of others) {
-    if (list === "forbidden") continue;
-    for (const m of list) {
-      if (here.has(m.user_id)) continue;
-      people.set(m.user_id, { user_id: m.user_id, label: `${m.full_name} · ${ROLE_LABELS[m.role] ?? m.role}`, supervisor: m.role === "supervisor" });
-    }
-  }
-  if (invites !== "forbidden") {
-    for (const inv of invites) {
-      if (here.has(inv.user_id) || people.has(inv.user_id)) continue;
-      people.set(inv.user_id, {
-        user_id: inv.user_id,
-        label: `${inv.full_name} · ${ROLE_LABELS[inv.role] ?? inv.role} (invited)`,
-        supervisor: inv.role === "supervisor",
-      });
-    }
-  }
-  return [...people.values()]
+  return everyone
+    .filter((m) => !here.has(m.user_id) && (m.status === "active" || m.status === "invited"))
+    .map((m) => ({
+      user_id: m.user_id,
+      label: `${m.full_name} · ${ROLE_LABELS[m.role] ?? m.role}${m.status === "invited" ? " (invited)" : ""}`,
+      supervisor: m.role === "supervisor",
+    }))
     .sort((a, b) => Number(b.supervisor) - Number(a.supervisor) || a.label.localeCompare(b.label))
     .map(({ user_id, label }) => ({ user_id, label }));
 }

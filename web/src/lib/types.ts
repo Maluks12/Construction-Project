@@ -6,6 +6,9 @@ export type TokenPair = {
   refresh_token: string;
   expires_in: number; // seconds
   token_type: "Bearer";
+  // When the session ends (SYNC): 30 days after sign-in, and refreshing never
+  // extends it.
+  refresh_expires_at: string;
 };
 
 // ---- docs/api/me.md (M12) ----
@@ -25,7 +28,9 @@ export type Capability =
   | "verify_actions"
   | "manage_workers"
   | "view_compliance"
-  | "export_audit_pack";
+  | "export_audit_pack"
+  // ONBOARD: list members and change their roles and statuses (members.md).
+  | "manage_members";
 
 export type Me = {
   user_id: string;
@@ -58,14 +63,34 @@ export type Site = {
 
 export type LocationKind = "zone" | "floor";
 
+// docs/api/locations.md. position (ONBOARD, 0-9999 or null) orders a
+// location among its siblings: numbered first, then by name.
 export type Location = {
   id: string;
   site_id: string;
   parent_id: string | null;
   kind: LocationKind;
   name: string;
+  position: number | null;
   created_at: string;
 };
+
+export interface LocationList {
+  locations: Location[];
+}
+
+export interface CreateLocationRequest {
+  kind: LocationKind;
+  name: string;
+  parent_id?: string | null;
+  position?: number | null;
+}
+
+// A field left out is kept; "position": null clears it.
+export interface UpdateLocationRequest {
+  name?: string | null;
+  position?: number | null;
+}
 
 export type SiteMember = {
   user_id: string;
@@ -584,6 +609,7 @@ export interface Satisfaction {
   document_version: number | null;
   recorded_by: string;
   recorded_at: string;
+  device_id: string | null;
   recorded_after_due: boolean;
   retraction: Retraction | null;
 }
@@ -647,6 +673,8 @@ export interface SatisfactionRequest {
   // deadline's proof_document_types. Both or neither.
   document_id?: string | null;
   document_version?: number | null;
+  // The phone that recorded it (SYNC); the dashboard leaves it out.
+  device_id?: string | null;
 }
 
 export interface RetractRequest {
@@ -742,6 +770,9 @@ export interface ActionSummary {
   status: ActionStatus;
   state: ActionState;
   owner_id: string;
+  // ONBOARD: false when the owner can no longer act on it (suspended,
+  // removed, another role, or taken off the site): it needs a new owner.
+  owner_eligible: boolean;
   responsible_party: string | null;
   due_on: string;
   due_at: string;
@@ -774,6 +805,9 @@ export interface Action {
   status: ActionStatus;
   state: ActionState;
   owner_id: string;
+  // ONBOARD: false when the owner can no longer act on it (suspended,
+  // removed, another role, or taken off the site): it needs a new owner.
+  owner_eligible: boolean;
   responsible_party: string | null;
   due_on: string;
   due_at: string;
@@ -882,6 +916,9 @@ export interface TalkRequest {
   started_at: string;
   ended_at?: string | null;
   device_id?: string | null;
+  // SYNC: the talk's updated_at as last read (or created_at when that was
+  // null). If the talk changed since, the edit is 409 TalkChanged.
+  base_updated_at?: string | null;
 }
 
 export interface TalkPhotoRequest {
@@ -986,6 +1023,12 @@ export interface NotSigned {
 export interface AlreadySigned {
   error: string;
   hint: string;
+}
+
+// 409 when base_updated_at is out of date: the talk as stored now.
+export interface TalkChanged {
+  error: string;
+  current: Talk;
 }
 
 // ---- docs/api/diary.md (M10, Construction edition) ----
@@ -1244,6 +1287,34 @@ export interface FileRejection {
   rejected_reason: FileRejectedReason;
 }
 
+// POST /v1/files/batch (ONBOARD): many declarations at once, each answered
+// as its own PUT /v1/files/:fileId would be. Not all or nothing.
+export interface BatchDeclareItem {
+  file_id: string;
+  purpose: FilePurpose;
+  site_id?: string | null;
+  content_sha256: string;
+  size_bytes: number;
+  content_type: FileContentType;
+  file_name?: string | null;
+  device_id?: string | null;
+}
+
+export interface BatchDeclareRequest {
+  files: BatchDeclareItem[];
+}
+
+export interface BatchDeclareResult {
+  file_id: string;
+  status: number;
+  file: StoredFile | null;
+  error: string | null;
+}
+
+export interface BatchDeclareResponse {
+  results: BatchDeclareResult[];
+}
+
 // ---- docs/api/workers.md (M11) ----
 // Link is renamed SignatureLink (next/link exports a Link). RetractRequest
 // and Retraction are the shared ones above.
@@ -1259,6 +1330,9 @@ export interface WorkerRequest {
   clock_number?: string | null;
   trade?: string | null;
   active?: boolean | null;
+  // SYNC: the worker's updated_at as last read (or created_at when that was
+  // null). If the worker changed since, the edit is 409 WorkerChanged.
+  base_updated_at?: string | null;
 }
 
 export interface Worker {
@@ -1448,6 +1522,49 @@ export interface FieldProblem {
 export interface IdentityClash {
   error: string;
   worker_id: string;
+}
+
+// 409 when base_updated_at is out of date: the worker as stored now.
+export interface WorkerChanged {
+  error: string;
+  current: Worker;
+}
+
+// PUT /v1/worker-imports/:importId (ONBOARD): the register from a CSV file,
+// all or nothing.
+export type ImportEncoding = "utf-8" | "windows-1252";
+
+export interface ImportRow {
+  row: number;
+  worker_id: string | null;
+  name: string;
+  firm: string | null;
+  clock_number: string | null;
+  trade: string | null;
+}
+
+export interface RowProblem {
+  row: number;
+  field: string;
+  error: string;
+}
+
+export interface ImportResult {
+  import_id: string;
+  dry_run: boolean;
+  encoding: ImportEncoding;
+  separator: "," | ";";
+  columns: ("name" | "firm" | "clock_number" | "trade")[];
+  row_count: number;
+  rows: ImportRow[];
+  problems: RowProblem[];
+  error?: string;
+}
+
+export interface ImportFileProblem {
+  error: string;
+  column: string | null;
+  row: number | null;
 }
 
 // ---- docs/api/attendance.md (M11) ----
@@ -1725,6 +1842,9 @@ export interface ComplianceItem {
   due_on: string | null;
   since: string | null;
   warnings: string[];
+  // ONBOARD: on actions and verifications items, false when the owner can no
+  // longer act on it; null on every other item.
+  owner_eligible: boolean | null;
   note: string | null;
 }
 
@@ -1916,4 +2036,249 @@ export interface SiteWorkCatalogue {
 export interface UnknownFacts {
   error: string;
   facts: string[];
+}
+
+// ---- docs/api/members.md (ONBOARD) ----
+// Team management: owners and SHE officers (manage_members).
+export type MemberStatus = "invited" | "active" | "suspended" | "removed";
+
+export type PatchStatus = "active" | "suspended" | "removed";
+
+export type SiteChange = "added" | "removed";
+
+export interface Member {
+  user_id: string;
+  full_name: string;
+  email: string | null;
+  mobile: string | null;
+  role: Role;
+  status: MemberStatus;
+  site_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MemberList {
+  members: Member[];
+}
+
+export interface OpenAction {
+  id: string;
+  site_id: string;
+  title: string;
+  status: "open" | "awaiting_verification";
+  due_on: string;
+  overdue: boolean;
+  owner_eligible: boolean;
+}
+
+export interface OpenWork {
+  actions: OpenAction[];
+  site_ids: string[];
+}
+
+export interface MemberDetail {
+  user_id: string;
+  full_name: string;
+  email: string | null;
+  mobile: string | null;
+  role: Role;
+  status: MemberStatus;
+  site_ids: string[];
+  created_at: string;
+  updated_at: string;
+  open_work: OpenWork;
+}
+
+export interface MemberChange {
+  user_id: string;
+  full_name: string;
+  email: string | null;
+  mobile: string | null;
+  role: Role;
+  status: MemberStatus;
+  site_ids: string[];
+  created_at: string;
+  updated_at: string;
+  open_work: OpenWork;
+  cleared_site_ids: string[];
+}
+
+export interface UpdateRequest {
+  role?: Role | null;
+  status?: PatchStatus | null;
+  reason: string;
+  site_ids?: string[] | null;
+}
+
+export interface HistoryEntry {
+  role: Role;
+  status: MemberStatus;
+  full_name: string;
+  prev_role: Role | null;
+  prev_status: MemberStatus | null;
+  reason: string | null;
+  site_ids: string[] | null;
+  prev_site_ids: string[] | null;
+  changed_at: string;
+  changed_by: string | null;
+  changed_by_name: string | null;
+}
+
+export interface SiteHistoryEntry {
+  site_id: string;
+  change: SiteChange;
+  changed_at: string;
+  changed_by: string | null;
+}
+
+export interface MemberHistory {
+  history: HistoryEntry[];
+  site_history: SiteHistoryEntry[];
+}
+
+// ---- docs/api/onboarding.md (ONBOARD) ----
+// Bulk documents and the set-up wizard. CompetencyRequest and MedicalRequest
+// are above; the vault's CreateRequest is DocumentCreateRequest here.
+export type DocumentKind = "competency" | "medical" | "vault_document";
+
+export type StepKey = "sites" | "team" | "company_documents" | "workers" | "locations" | "worker_documents" | "hs_file" | "required_appointments" | "site_work";
+
+export interface DocumentItem {
+  kind: DocumentKind;
+  id: string;
+  worker_id?: string | null;
+  competency?: CompetencyRequest | null;
+  medical?: MedicalRequest | null;
+  document?: DocumentCreateRequest | null;
+}
+
+export interface DocumentsRequest {
+  items: DocumentItem[];
+}
+
+export interface ItemResult {
+  index: number;
+  kind: DocumentKind;
+  id: string;
+  created: boolean;
+}
+
+export interface ItemProblem {
+  index: number;
+  field: string | null;
+  error: string;
+}
+
+export interface DocumentsResult {
+  dry_run: boolean;
+  created: number;
+  repeated: number;
+  items: ItemResult[];
+  problems: ItemProblem[];
+  error?: string;
+}
+
+export interface Gap {
+  site_id: string | null;
+  type_key: string | null;
+  label: string;
+  note: string | null;
+}
+
+export interface Step {
+  key: StepKey;
+  required: boolean;
+  done: boolean;
+  count: number;
+  total: number | null;
+  note: string | null;
+  gaps: Gap[];
+}
+
+export interface Progress {
+  complete: boolean;
+  steps: Step[];
+}
+
+// ---- docs/api/sync.md (SYNC) ----
+// For the phone's offline sync. `data` and `body` are each endpoint's own
+// JSON. TokenPair is at the top of this file.
+export type SyncKind =
+  | "location_list" | "inspection" | "finding_list" | "action" | "incident" | "deadline"
+  | "toolbox_talk" | "sign_in_day" | "roster" | "worker" | "vault_document" | "notification_list"
+  | "diary_day" | "site_work" | "appointment_list" | "safety_file_document";
+
+export interface PullItem {
+  kind: SyncKind;
+  id: string;
+  data: unknown;
+}
+
+export interface SyncPull {
+  server_time: string;
+  reset: boolean;
+  has_more: boolean;
+  cursor: string;
+  items: PullItem[];
+}
+
+export interface OrgPull {
+  server_time: string;
+  reset: boolean;
+  has_more: boolean;
+  cursor: string;
+  items: PullItem[];
+  me: unknown;
+  sites: SyncSite[];
+}
+
+export interface SyncSite {
+  site: unknown;
+  regime_code: string;
+  reference_sha256: string;
+}
+
+export interface Reference {
+  site_id: string;
+  regime_code: string;
+  sha256: string;
+  parts: Record<string, unknown>;
+}
+
+// The incident_types part of a Reference: the regime's incident taxonomy,
+// which no other endpoint serves. sync.md types parts as unknown; each entry
+// is IncidentType above plus the deadline rules it starts (IncidentType in
+// construction_db/internal/regimes/regimes.go).
+export interface IncidentTaxonomyEntry extends IncidentType {
+  deadline_rules: string[];
+}
+
+export interface PushRequest {
+  records: PushRecord[];
+}
+
+export interface PushRecord {
+  ref?: string | null;
+  method: "PUT" | "POST";
+  path: string;
+  body: unknown;
+}
+
+export interface PushResponse {
+  server_time: string;
+  processed: number;
+  results: PushResult[];
+}
+
+export interface PushResult {
+  ref: string | null;
+  status: number;
+  body: unknown;
+  retry_after?: number;
+}
+
+export interface BatchProblem {
+  error: string;
+  index: number | null;
 }

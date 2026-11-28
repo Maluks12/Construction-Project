@@ -5,7 +5,8 @@ import { StyleSheet, View } from "react-native";
 
 import { Button, Card, Field, H, Loading, Muted, Notice, PhotoStrip, Pill, Screen, T } from "@/components/ui";
 import { api, sitePath } from "@/lib/api";
-import { takeEvidencePhoto } from "@/lib/evidence";
+import { deviceId } from "@/lib/device";
+import { photoNote, takeEvidencePhoto } from "@/lib/evidence";
 import { formatDateOnly, formatTime, formatWhen, label, now, shortId } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import { message, useLoad } from "@/lib/use-load";
@@ -35,7 +36,7 @@ export default function ActionScreen() {
     setError("");
     try {
       const taken = await takeEvidencePhoto(site.id);
-      if (taken) setPhotos([...photos, { id: taken.id, note: `${formatTime(taken.capturedAt)} · sealed` }]);
+      if (taken) setPhotos([...photos, { id: taken.id, note: photoNote(formatTime(taken.capturedAt), taken) }]);
     } catch (e) {
       setError(message(e));
     } finally {
@@ -48,7 +49,7 @@ export default function ActionScreen() {
     setBusy("save");
     setError("");
     try {
-      const body: CloseoutRequest = { note: note.trim() || null, evidence_ids: photos.map((p) => p.id), client_submitted_at: now() };
+      const body: CloseoutRequest = { note: note.trim() || null, evidence_ids: photos.map((p) => p.id), client_submitted_at: now(), device_id: deviceId() };
       await api<Action>(sitePath(site.id, `/actions/${id}/closeouts/${closeoutId}`), { method: "PUT", body });
       router.replace("/");
     } catch (e) {

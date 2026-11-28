@@ -2,7 +2,7 @@
 
 import { useActionState, useState } from "react";
 
-import { archiveLocation, renameLocation } from "@/app/actions/sites";
+import { archiveLocation, updateLocation } from "@/app/actions/sites";
 import { InlineAction, SubmitButton } from "@/components/client";
 import { Badge, Input, buttonClass } from "@/components/ui";
 import type { Location } from "@/lib/types";
@@ -19,8 +19,8 @@ export function LocationRow({
   hasChildren: boolean;
 }) {
   const [editing, setEditing] = useState(false);
-  const [state, action] = useActionState(async (prev: Parameters<typeof renameLocation>[0], form: FormData) => {
-    const result = await renameLocation(prev, form);
+  const [state, action] = useActionState(async (prev: Parameters<typeof updateLocation>[0], form: FormData) => {
+    const result = await updateLocation(prev, form);
     if (result?.ok) setEditing(false);
     return result;
   }, null);
@@ -39,6 +39,18 @@ export function LocationRow({
           className="h-8 max-w-64"
           aria-label={`New name for ${location.name}`}
         />
+        <Input
+          name="position"
+          type="number"
+          min={0}
+          max={9999}
+          step={1}
+          inputMode="numeric"
+          placeholder="Order"
+          defaultValue={state?.values?.position ?? location.position ?? ""}
+          className="h-8 w-24"
+          aria-label={`Order of ${location.name} among its neighbours (empty for none)`}
+        />
         <SubmitButton size="sm" variant="secondary">Save</SubmitButton>
         <button type="button" className={buttonClass("ghost", "sm")} onClick={() => setEditing(false)}>
           Cancel
@@ -53,11 +65,12 @@ export function LocationRow({
       <span className="flex min-w-0 items-center gap-2">
         <span className="truncate text-sm">{location.name}</span>
         <Badge>{location.kind}</Badge>
+        {location.position !== null && <span className="text-xs text-muted">Order {location.position}</span>}
       </span>
       {canManage && (
         <span className="flex shrink-0 items-start gap-1">
           <button type="button" className={buttonClass("ghost", "sm")} onClick={() => setEditing(true)}>
-            Rename
+            Edit
           </button>
           {!hasChildren && (
             <InlineAction

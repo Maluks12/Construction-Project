@@ -18,6 +18,9 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    // The whole error body, for the structured ones: an import's row
+    // problems, a bulk load's item problems, WorkerChanged's current...
+    public body: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -26,15 +29,19 @@ export class ApiError extends Error {
 type Options = {
   method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
   body?: unknown;
+  // Sent as it is with this Content-Type instead of as JSON: the worker
+  // import's CSV file (docs/api/workers.md).
+  raw?: { body: BodyInit; contentType: string };
   // false for signup, login, refresh, and invite preview/accept.
   auth?: boolean;
 };
 
 export async function api<T>(path: string, opts: Options = {}): Promise<T> {
-  const { method = "GET", body, auth = true } = opts;
+  const { method = "GET", body, raw, auth = true } = opts;
   const headers: Record<string, string> = { Accept: "application/json" };
 
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (raw) headers["Content-Type"] = raw.contentType;
+  else if (body !== undefined) headers["Content-Type"] = "application/json";
   if (auth) {
     const token = (await cookies()).get(ACCESS_COOKIE)?.value;
     // proxy.ts only lets a request through without an access token when the
@@ -54,7 +61,7 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
     res = await fetch(`${API_URL}${path}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: raw ? raw.body : body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
     });
   } catch {
@@ -69,13 +76,15 @@ export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   if (auth && res.status === 401) redirect("/session-expired");
 
   if (!res.ok) {
-    let raw = "";
+    let parsed: Record<string, unknown> = {};
     try {
-      raw = ((await res.json()) as { error?: string }).error ?? "";
+      const json: unknown = await res.json();
+      if (json && typeof json === "object") parsed = json as Record<string, unknown>;
     } catch {
       // Not JSON (e.g. a proxy error page); fall back to the generic message.
     }
-    throw new ApiError(res.status, friendlyMessage(res.status, raw));
+    const text = typeof parsed.error === "string" ? parsed.error : "";
+    throw new ApiError(res.status, friendlyMessage(res.status, text), parsed);
   }
 
   if (res.status === 204) return undefined as T;

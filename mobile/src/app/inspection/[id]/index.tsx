@@ -4,7 +4,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { Button, Field, H, Loading, Muted, Notice, PhotoStrip, Pill, Screen, T } from "@/components/ui";
 import { api, sitePath } from "@/lib/api";
-import { takeEvidencePhoto } from "@/lib/evidence";
+import { photoNote, takeEvidencePhoto } from "@/lib/evidence";
 import { formatTime, now } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import { message, useLoad } from "@/lib/use-load";
@@ -79,7 +79,7 @@ export default function Answer() {
     setError("");
     try {
       const photo = await takeEvidencePhoto(site.id);
-      if (photo) setDraft({ ...draft, photos: [...draft.photos, { id: photo.id, note: `${formatTime(photo.capturedAt)} · sealed` }] });
+      if (photo) setDraft({ ...draft, photos: [...draft.photos, { id: photo.id, note: photoNote(formatTime(photo.capturedAt), photo) }] });
     } catch (e) {
       setError(message(e));
     } finally {

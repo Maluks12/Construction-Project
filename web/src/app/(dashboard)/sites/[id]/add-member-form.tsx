@@ -8,9 +8,8 @@ import { Alert, Field, Select } from "@/components/ui";
 
 export type PersonOption = { user_id: string; label: string };
 
-// Adds someone to this site. The list holds people the dashboard can name
-// today: those on the organisation's other sites and anyone invited but not
-// signed up yet. A full member list arrives with ONBOARD (GET /v1/members).
+// Adds someone to this site. The list is the organisation's active and
+// invited members who aren't on it yet (GET /v1/members, ONBOARD).
 export function AddMemberForm({ siteId, people }: { siteId: string; people: PersonOption[] }) {
   const [state, action] = useActionState(addSiteMember, null);
   if (people.length === 0) {

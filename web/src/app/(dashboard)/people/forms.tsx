@@ -30,6 +30,8 @@ export function WorkerForm({ workerId, worker }: { workerId: string; worker?: Wo
   return (
     <form action={action} className="space-y-3">
       <input type="hidden" name="worker_id" value={workerId} />
+      {/* The copy this edit is made from: someone else's change since is a 409, not overwritten. */}
+      {worker && <input type="hidden" name="base_updated_at" value={worker.updated_at ?? worker.created_at} />}
       <Field label="Name" hint="As the person writes it. No ID numbers are kept.">
         <Input name="name" required maxLength={200} defaultValue={v.name ?? worker?.name} />
       </Field>

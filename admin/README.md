@@ -6,8 +6,11 @@ audit log. A separate Next.js 16 app from the customer dashboard in `../web`,
 so it can be deployed and locked down on its own.
 
 **Front end only for now.** The Go API has no admin endpoints yet, so every
-page reads sample records from `src/lib/sample.ts`, nothing is fetched, and
-the buttons are disabled. A banner on every page says so.
+page reads sample records from `src/lib/sample.ts` and the buttons are
+disabled. A banner on every page says so. The one exception: the overview's
+Services card reads the API's public health checks (`GET /healthz` and
+`GET /healthz/jobs`, no sign-in) in `src/lib/data.ts`, on the server, from
+`API_URL` (default `http://localhost:8080`).
 
 ## Run it
 
@@ -24,6 +27,7 @@ Open http://localhost:3001 (the dashboard uses 3000).
 ```
 src/
   lib/sample.ts         Every page's data. Replace per page when endpoints exist
+  lib/data.ts           The API's health checks (the only live read)
   components/ui.tsx     Copied from ../web so both apps look the same
   components/table.tsx  Table helper for the registers
   app/

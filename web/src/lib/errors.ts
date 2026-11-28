@@ -49,7 +49,9 @@ export function friendlyMessage(status: number, raw: string): string {
     return fieldErrors.map(([, field, tag]) => describe(field, tag)).join(" ");
   }
 
-  if (status === 403) {
+  // A plain 403 is the role; a worded one says why (members.md: "you can't
+  // change your own membership; ask another owner").
+  if (status === 403 && (raw === "forbidden" || !raw)) {
     return "Your role doesn't allow this. Ask an owner or SHE officer.";
   }
   if (raw === "org_id is required for this account") {

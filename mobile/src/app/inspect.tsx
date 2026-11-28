@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { Card, Loading, Muted, Notice, Pill, Row, Screen } from "@/components/ui";
 import { api, sitePath } from "@/lib/api";
+import { deviceId } from "@/lib/device";
 import { formatTime, isToday, label, now } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import { message, useLoad } from "@/lib/use-load";
@@ -56,6 +57,7 @@ export default function Inspect() {
           template_version: t.version,
           template_sha256: t.sha256,
           client_started_at: now(),
+          device_id: deviceId(),
           corrects_id: corrects?.id ?? null,
         } satisfies StartInspectionRequest,
       });

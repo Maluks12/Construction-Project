@@ -35,8 +35,14 @@ import type {
   InvitePreview,
   Location,
   Me,
+  MemberDetail,
+  MemberHistory,
+  MemberList,
+  MemberStatus,
   NotificationList,
   PendingInvite,
+  Progress,
+  Reference,
   RegimeTypes,
   RevisionList,
   RosterList,
@@ -203,7 +209,9 @@ export const listDeadlines = (siteId: string, state?: string, subjectType?: Dead
 export const getDeadline = (siteId: string, id: string) =>
   orNull(() => api<DeadlineDetail>(sitePath(siteId, `/deadlines/${encodeURIComponent(id)}`)));
 
-type ActionFilters = { state?: string; owner?: string; source?: string };
+// owner_eligible (ONBOARD): "false" lists the actions whose owner can no
+// longer act on them.
+type ActionFilters = { state?: string; owner?: string; source?: string; owner_eligible?: "true" | "false" };
 
 export const listActions = (siteId: string, filters: ActionFilters = {}) =>
   guard<ActionSummary[]>(async () =>
@@ -345,3 +353,29 @@ export const listSiteWork = (siteId: string, status?: string) =>
 
 export const getSiteWork = (siteId: string, id: string, version?: string) =>
   orNull(() => api<SiteWork>(constructionPath(siteId, `/site-work/${encodeURIComponent(id)}${query({ version })}`)));
+
+// ---- Team management (docs/api/members.md, ONBOARD) ----
+// Owners and SHE officers (manage_members); anyone else gets "forbidden".
+// Without a status, everyone but the removed. Shared per request.
+export const listMembers = cache((status?: MemberStatus) =>
+  guard(async () => (await api<MemberList>(`/v1/members${query({ status })}`)).members),
+);
+
+// null for someone not in the organisation (or a malformed id).
+export const getMember = (userId: string) =>
+  guard(() => orNull(() => api<MemberDetail>(`/v1/members/${encodeURIComponent(userId)}`)));
+
+export const getMemberHistory = (userId: string) =>
+  guard(() => orNull(() => api<MemberHistory>(`/v1/members/${encodeURIComponent(userId)}/history`)));
+
+// ---- First-run set-up (docs/api/onboarding.md, ONBOARD) ----
+// Worked out from the records on every call; owners and SHE officers.
+export const getOnboardingProgress = () => guard(() => api<Progress>("/v1/onboarding/progress"));
+
+// ---- A site's regime data (docs/api/sync.md) ----
+// The phone's offline reference bundle. It is the only endpoint that serves a
+// regime's incident types (part incident_types), so the dashboard reads them
+// here. Owners, SHE officers and supervisors; anyone else gets "forbidden".
+export const getReference = cache((siteId: string) =>
+  guard(() => api<Reference>(`/v1/sync/sites/${encodeURIComponent(siteId)}/reference`)),
+);

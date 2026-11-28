@@ -2,12 +2,15 @@ import * as Crypto from "expo-crypto";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 
-import { Button, Card, Field, H, Loading, Muted, Notice, Pill, Row, Screen } from "@/components/ui";
+import { Button, Card, Chip, Field, H, Loading, Muted, Notice, Pill, Row, Screen } from "@/components/ui";
 import { ApiError, api, sitePath } from "@/lib/api";
+import { deviceId } from "@/lib/device";
+import { takeEvidencePhoto } from "@/lib/evidence";
 import { formatTime, label, now, sastDay } from "@/lib/format";
+import { isLocal } from "@/lib/offline";
 import { useSession } from "@/lib/session";
 import { message, useLoad } from "@/lib/use-load";
-import type { RetractRequest, SignIn, SignInDay, SignInRequest, SignOutRequest, Worker, WorkerList } from "@/lib/types";
+import type { RetractRequest, Sheet, SignIn, SignInDay, SignInRequest, SignOutRequest, Worker, WorkerList } from "@/lib/types";
 
 const who = (p: { name: string; firm: string | null; clock_number: string | null }) =>
   [p.name, p.firm, p.clock_number].filter(Boolean).join(" · ");
@@ -15,7 +18,8 @@ const who = (p: { name: string; firm: string | null; clock_number: string | null
 // The gate: sign people in and out of this site (docs/api/attendance.md).
 // Every sign-in is a register worker; someone new is added on the spot.
 // Warnings (no valid medical, an expired competency) are shown, never a
-// block: the sign-in is recorded either way.
+// block: the sign-in is recorded either way. Where people signed a paper
+// sheet, photograph it first, then record each name as signed on paper.
 export default function SignIns() {
   const { site } = useSession();
   const [q, setQ] = useState("");
@@ -26,6 +30,7 @@ export default function SignIns() {
   const [last, setLast] = useState<SignIn | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [onPaper, setOnPaper] = useState(false);
 
   const today = sastDay(now());
   const { data: day, error: loadError, reload } = useLoad(
@@ -36,6 +41,8 @@ export default function SignIns() {
   if (!day) return <Screen back title="Site sign-in"><Loading error={loadError} onRetry={reload} /></Screen>;
 
   const onSite = day.sign_ins.filter((s) => !s.retraction && !s.sign_out && !s.lapsed);
+  // Paper sign-ins need a photo of that day's signed sheet first.
+  const paper = onPaper && day.sheets.length > 0;
   const left = day.sign_ins.filter((s) => s.retraction || s.sign_out || s.lapsed);
 
   async function run(key: string, fn: () => Promise<void>) {
@@ -60,7 +67,13 @@ export default function SignIns() {
   // A tap on a register worker, or someone new with an id made up here.
   function signIn(workerId: string, newWorker?: SignInRequest["new_worker"]) {
     return run(`in:${workerId}`, async () => {
-      const body: SignInRequest = { worker_id: workerId, new_worker: newWorker ?? null, method: "tap", client_signed_in_at: now() };
+      const body: SignInRequest = {
+        worker_id: workerId,
+        new_worker: newWorker ?? null,
+        method: paper ? "paper" : "tap",
+        client_signed_in_at: now(),
+        device_id: deviceId(),
+      };
       const s = await api<SignIn>(sitePath(site!.id, `/sign-ins/${Crypto.randomUUID()}`), { method: "PUT", body });
       setLast(s);
       setResults(null);
@@ -89,6 +102,15 @@ export default function SignIns() {
     setClock("");
   }
 
+  // A photo of today's signed paper sheet, added to the day's register.
+  const addSheet = () =>
+    run("sheet", async () => {
+      const photo = await takeEvidencePhoto(site.id);
+      if (!photo) return;
+      await api<Sheet>(sitePath(site.id, `/sign-in-sheets/${today}/${photo.id}`), { method: "PUT" });
+      setOnPaper(true);
+    });
+
   const signOut = (s: SignIn) =>
     run(`out:${s.id}`, async () => {
       const body: SignOutRequest = { method: "tap", client_signed_out_at: now() };
@@ -113,6 +135,7 @@ export default function SignIns() {
         <Card style={s.pad}>
           <H>{last.name} is signed in</H>
           <Muted>{who(last)} · {formatTime(last.client_signed_in_at)}</Muted>
+          {isLocal(last) && <Notice tone="warn">Saved on this phone. Any warnings (an expired medical, say) show once it reaches the server.</Notice>}
           {last.warnings.map((w) => <Notice key={w} tone="bad">{label(w)}: recorded anyway. Tell the SHE officer.</Notice>)}
           {last.matched_existing && (
             <>
@@ -123,6 +146,25 @@ export default function SignIns() {
         </Card>
       )}
       {error ? <Notice tone="bad">{error}</Notice> : null}
+
+      <Card title={day.sheets.length ? `Paper sign-in sheets · ${day.sheets.length} today` : "Paper sign-in sheet"}>
+        <View style={s.pad}>
+          {day.sheets.length > 0 ? (
+            <>
+              <Chip title="Recording names from the paper sheet" on={onPaper} onPress={() => setOnPaper(!onPaper)} />
+              {paper && <Muted>Each name signed in below is recorded as signed on paper.</Muted>}
+            </>
+          ) : (
+            <Muted>Where people signed a paper sheet: photograph it, then sign each name in from it.</Muted>
+          )}
+          <Button
+            title={day.sheets.length ? "Photograph another sheet" : "Photograph today's signed sheet"}
+            busy={busy === "sheet"}
+            disabled={busy !== ""}
+            onPress={() => void addSheet()}
+          />
+        </View>
+      </Card>
 
       {day.absent.length > 0 && (
         <Card title="Expected, not signed in yet">

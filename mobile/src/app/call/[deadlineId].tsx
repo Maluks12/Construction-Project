@@ -5,6 +5,7 @@ import { StyleSheet, View } from "react-native";
 
 import { Button, Chip, Field, H, Loading, Muted, Notice, Screen, T } from "@/components/ui";
 import { api, sitePath } from "@/lib/api";
+import { deviceId } from "@/lib/device";
 import { formatWhen, isoToSASTInput, label, now, sastInputToISO, shortId } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import { message, useLoad } from "@/lib/use-load";
@@ -41,7 +42,7 @@ export default function CallNow() {
     setError("");
     try {
       // When the call was made, not when it's being typed in.
-      const body: SatisfactionRequest = { satisfied_at: at, method, reference: reference.trim() || null, note: note.trim() || null };
+      const body: SatisfactionRequest = { satisfied_at: at, method, reference: reference.trim() || null, note: note.trim() || null, device_id: deviceId() };
       await api<DeadlineDetail>(sitePath(site.id, `/deadlines/${deadlineId}/satisfactions/${satisfactionId}`), { method: "PUT", body });
       router.replace("/");
     } catch (e) {

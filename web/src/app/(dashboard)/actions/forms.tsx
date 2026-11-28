@@ -10,8 +10,12 @@ import type { ActionRequestKind, Severity } from "@/lib/types";
 export type OwnerOption = { id: string; name: string };
 
 function Owners({ owners, value }: { owners: OwnerOption[]; value?: string }) {
+  // The current owner may be someone an action can't go to any more
+  // (suspended, removed, another role: ONBOARD). Then nobody is preselected.
+  const missing = value !== undefined && !owners.some((o) => o.id === value);
   return (
-    <Select name="owner_id" required defaultValue={value}>
+    <Select name="owner_id" required defaultValue={missing ? "" : value}>
+      {missing && <option value="" disabled>Choose the new owner…</option>}
       {owners.map((o) => (
         <option key={o.id} value={o.id}>{o.name}</option>
       ))}

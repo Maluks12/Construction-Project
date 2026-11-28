@@ -48,7 +48,8 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
       <main className="min-w-0 px-4 py-6 sm:px-8 sm:py-7">
         <div role="note" className="mb-5 rounded-lg border border-dashed border-line-strong bg-warn-soft px-3.5 py-2.5 text-[13px] text-warn">
           <strong className="font-semibold">Sample data.</strong> The admin portal is front end only for now: the API has
-          no admin endpoints, so nothing is fetched and the buttons don&apos;t save.
+          no admin endpoints, so apart from the overview&apos;s service health (the API&apos;s public health checks)
+          nothing is fetched and the buttons don&apos;t save.
         </div>
         {children}
       </main>

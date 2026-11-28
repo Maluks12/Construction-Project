@@ -4,7 +4,8 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 
 import { Button, Card, Chip, Field, H, Loading, Muted, Notice, PhotoStrip, Row, Screen, T } from "@/components/ui";
 import { ApiError, api } from "@/lib/api";
-import { takeEvidencePhoto } from "@/lib/evidence";
+import { deviceId } from "@/lib/device";
+import { photoNote, takeEvidencePhoto } from "@/lib/evidence";
 import { formatDateOnly, formatTime, label, now, sastDay } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import { message, useLoad } from "@/lib/use-load";
@@ -90,7 +91,7 @@ export default function DiaryScreen() {
     setError("");
     try {
       const photo = await takeEvidencePhoto(site!.id);
-      if (photo) setPhotos([...photos, { id: photo.id, note: `${formatTime(photo.capturedAt)} · sealed` }]);
+      if (photo) setPhotos([...photos, { id: photo.id, note: photoNote(formatTime(photo.capturedAt), photo) }]);
     } catch (e) {
       setError(message(e));
     } finally {
@@ -125,6 +126,7 @@ export default function DiaryScreen() {
         sections,
         evidence_ids: [...(current?.evidence_ids ?? []), ...photos.map((p) => p.id)],
         client_saved_at: now(),
+        device_id: deviceId(),
       };
       await api<Diary>(`${base}/diary/${today}/revisions/${revisionId}`, { method: "PUT", body });
       setRevisionId(Crypto.randomUUID());
@@ -151,6 +153,7 @@ export default function DiaryScreen() {
         note: addNote.trim() || null,
         evidence_ids: photos.map((p) => p.id),
         client_added_at: now(),
+        device_id: deviceId(),
       };
       await api(`${base}/diary/${today}/addenda/${addendumId}`, { method: "PUT", body });
       setAddendumId(Crypto.randomUUID());

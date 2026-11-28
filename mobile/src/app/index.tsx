@@ -1,10 +1,11 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { Button, Card, HeaderButton, Icon, Loading, Muted, Pill, Row, Screen } from "@/components/ui";
 import { api, sitePath } from "@/lib/api";
 import { formatDateOnly, formatDay, formatTime, isToday, label, now, sastDay } from "@/lib/format";
+import { useOfflineStatus } from "@/lib/offline";
 import { useSession } from "@/lib/session";
 import { useLoad } from "@/lib/use-load";
 import type { ActionList, ChecklistCatalog, DeadlineList, Diary, InspectionList, NotificationList, SignInDay, TalkList } from "@/lib/types";
@@ -17,6 +18,21 @@ export default function Today() {
   const { site, sites, chooseSite, signOut } = useSession();
   const router = useRouter();
   const [picking, setPicking] = useState(false);
+  const outbox = useOfflineStatus();
+
+  // Unsent captures stay on the phone, locked to this person, until they
+  // sign in again: say so before signing out.
+  function confirmSignOut() {
+    if (outbox.toSend === 0) return void signOut();
+    Alert.alert(
+      "Sign out with records not sent?",
+      `${outbox.toSend} ${outbox.toSend === 1 ? "record hasn't" : "records haven't"} reached the server yet. They stay on this phone, locked to you, and send when you sign in again.`,
+      [
+        { text: "Stay signed in", style: "cancel" },
+        { text: "Sign out", style: "destructive", onPress: () => void signOut() },
+      ],
+    );
+  }
 
   const { data, error, loading, reload } = useLoad(async () => {
     if (!site) return null;
@@ -133,12 +149,17 @@ export default function Today() {
               right={<Pill tone={data.diary ? "ok" : "warn"}>{data.diary ? `Saved ${formatTime(data.diary.current.client_saved_at)}` : "Not written"}</Pill>}
               href="/diary"
             />
-            <Row title="Outbox" sub="What's waiting to send" right={<Icon name="outbox" color={C.muted} />} href="/outbox" />
+            <Row
+              title="Outbox"
+              sub={outbox.needsYou > 0 ? `${outbox.needsYou} need you` : outbox.toSend > 0 ? `${outbox.toSend} waiting to send` : "Everything sent"}
+              right={outbox.toSend + outbox.needsYou > 0 ? <Pill tone={outbox.needsYou > 0 ? "bad" : "warn"}>{outbox.toSend + outbox.needsYou}</Pill> : <Icon name="outbox" color={C.muted} />}
+              href="/outbox"
+            />
           </Card>
           {loading && <Muted>Refreshing…</Muted>}
         </>
       )}
-      <Button title="Sign out" onPress={() => void signOut()} />
+      <Button title="Sign out" onPress={confirmSignOut} />
     </Screen>
   );
 }

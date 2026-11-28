@@ -5,8 +5,10 @@ import { StyleSheet, View } from "react-native";
 
 import { Button, Card, Chip, Field, Loading, Muted, Notice, PhotoStrip, Row, Screen, T } from "@/components/ui";
 import { api, sitePath } from "@/lib/api";
-import { takeEvidencePhoto } from "@/lib/evidence";
+import { deviceId } from "@/lib/device";
+import { photoNote, takeEvidencePhoto } from "@/lib/evidence";
 import { formatTime, isoToSASTInput, now, sastInputToISO, shortId } from "@/lib/format";
+import { isLocal } from "@/lib/offline";
 import { incidentTypes } from "@/lib/regime";
 import { useSession } from "@/lib/session";
 import { message, useLoad } from "@/lib/use-load";
@@ -35,7 +37,7 @@ export default function Report() {
     async () => (site ? api<ChecklistCatalog>(sitePath(site.id, "/checklists")) : null),
     [site?.id],
   );
-  const defs = incidentTypes(catalog?.regime.code);
+  const defs = incidentTypes(site?.id, catalog?.regime.code);
   const reportable = defs.some((t) => t.reportable && types.includes(t.key));
   const setPerson = (i: number, patch: Partial<PersonDraft>) => setPeople(people.map((p, n) => (n === i ? { ...p, ...patch } : p)));
 
@@ -45,7 +47,7 @@ export default function Report() {
     setError("");
     try {
       const photo = await takeEvidencePhoto(site.id);
-      if (photo) setPhotos([...photos, { id: photo.id, note: `${formatTime(photo.capturedAt)} · sealed` }]);
+      if (photo) setPhotos([...photos, { id: photo.id, note: photoNote(formatTime(photo.capturedAt), photo) }]);
     } catch (e) {
       setError(message(e));
     } finally {
@@ -77,6 +79,7 @@ export default function Report() {
         })),
         evidence_ids: photos.map((p) => p.id),
         client_submitted_at: now(),
+        device_id: deviceId(),
       };
       setSent(await api<Incident>(sitePath(site.id, `/incidents/${incidentId}/versions/1`), { method: "PUT", body }));
     } catch (e) {
@@ -100,9 +103,24 @@ export default function Report() {
   if (sent) {
     const callNow = sent.deadlines.find((d) => d.state === "due_now");
     const open = sent.deadlines.filter((d) => d.state === "open" || d.state === "overdue");
+    // Saved on the phone with no signal (SYNC): the server works the
+    // deadlines out when the report arrives.
+    const waiting = isLocal(sent);
     return (
-      <Screen tab="Report" title="Report sent" sub={`INC-${shortId(sent.id)} · ${site?.name ?? ""}`}>
-        <Notice tone="ok">Saved as version 1. It can be amended on the dashboard; every version is kept.</Notice>
+      <Screen tab="Report" title={waiting ? "Report saved" : "Report sent"} sub={`INC-${shortId(sent.id)} · ${site?.name ?? ""}`}>
+        {waiting ? (
+          <>
+            <Notice tone="warn">
+              Saved on this phone. It sends by itself when there&apos;s signal; its legal deadlines show once it reaches the
+              server.
+            </Notice>
+            {sent.reportable && (
+              <Notice tone="bad">Reportable: if the law needs the inspector told now, call now anyway. Log the call once the report has sent.</Notice>
+            )}
+          </>
+        ) : (
+          <Notice tone="ok">Saved as version 1. It can be amended on the dashboard; every version is kept.</Notice>
+        )}
         {callNow && <Button title="Call the inspector now, then log it" variant="now" icon="phone" onPress={() => router.push(`/call/${callNow.id}`)} />}
         {open.length > 0 && (
           <Card title="Deadlines this started">

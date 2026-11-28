@@ -35,11 +35,19 @@ src/
   components/ui.tsx     Screen, Card, Row, Pill, Button, Field, tab bar...
   lib/
     api.ts              The only code that calls the Go API; tokens, refresh
+    api-error.ts        ApiError (status 0: no signal)
     session.tsx         Who is signed in (GET /v1/me: role, capabilities), which site
-    evidence.ts         Photo: shrink, hash, declare, upload, complete
+    evidence.ts         Photo: shrink, hash, declare, upload, complete (or queue)
+    offline.ts          Wires the offline pieces into the app (SYNC)
+    outbox.ts           The queue of captures waiting to send
+    local.ts            The phone's copy: pulled records, answers built offline
+    sync.ts             Push the outbox, upload photos, pull what changed
+    routes.ts           The writes a sync push may carry
+    store.ts            Encrypted per-person storage (AES-GCM, key in secure storage)
+    device.ts           This phone's device_id
+    bytes.ts            UTF-8 and base64 without TextEncoder
     types.ts            Copied from ../web/src/lib/types.ts (keep identical)
-    regime.ts           Incident types per regime (copied from ../web)
-    sample.ts           Data for the screens that aren't connected yet
+    regime.ts           Incident types: the sync's reference data, else a copy
   app/                  Expo Router: one file per screen
     sign-in             Email or mobile + password
     index               Today: call-now banner, checks due, my actions
@@ -54,7 +62,7 @@ src/
     toolbox             Today's toolbox talks; start one
     talk/[id]           A talk: tap to sign, photos, close it
     diary               Today's site diary; addenda after midnight
-    outbox              Sample data only (see below)
+    outbox              What waits to send, and what needs you
 ```
 
 **Tokens** live in the device's secure storage (Keychain / Keystore) via
@@ -65,25 +73,59 @@ is used twice.
 
 **Ids come from the phone.** Inspections, incidents, photos, close-outs and
 call logs are all `PUT` under a UUID made up on the phone, so sending one
-twice is harmless.
+twice is harmless. Every capture also carries this phone's `device_id`.
+
+**Offline (SYNC, `docs/api/sync.md`).** A whole shift can be worked without
+signal:
+
+- Captures go straight to the server when there's signal. Without it, or
+  while earlier ones still wait, they wait in the **outbox**, in the order
+  they were made, and the screen gets an answer built on the phone (a talk
+  started offline shows, with the names signed on it). Photos wait too:
+  their bytes stay on the phone until the sync uploads and seals them.
+- Reads without signal come from the **phone's copy**: everything the sync
+  pull sends (each site's inspections, actions, deadlines, talks, sign-in
+  days, diary, roster; the organisation's workers and your notifications),
+  the regime's reference data (checklists, topics, incident types), and the
+  answers of reads made online. Lists like "my actions" are built from it.
+- The **sync** runs at start-up, when the app comes back to the foreground,
+  every minute while it's open, and soon after anything is queued: push in
+  batches, upload photos, pull from each scope's cursor. Each record's
+  answer decides what happens to it; conflicts and refusals go to the
+  Outbox's "Needs you".
+- Everything is kept per person, **encrypted** (AES-256-GCM via
+  `expo-crypto`, the key in secure storage under that person). Signing out
+  keeps it, locked to them, for when they sign in again.
+- A bar under each screen's header says what most needs saying: no signal,
+  records waiting, records that need you, the phone's clock more than 5
+  minutes off, or the sign-in ending within 24 hours.
+- The sync logic (`outbox.ts`, `local.ts`, `sync.ts`, `routes.ts`,
+  `bytes.ts`) has no React Native imports, so it's tested in Node against a
+  fake API.
+
+**Paper registers.** A talk's signed paper register: photograph it on the
+talk's screen, then type each name from it as signed on paper. The site's
+paper sign-in sheet: photograph it at the gate, then sign each name in from
+it.
 
 ## What isn't built yet
 
-- **Offline.** The spec is offline-first (SQLite queue, sync). This version
-  needs signal to save and says so when it can't reach the server. The
-  Outbox screen shows the planned design with sample data. Waits on SYNC.
+- **Offline limits.** What only the server works out shows after the next
+  sync: an incident's deadlines, a sign-in's warnings, findings from a
+  completed inspection. Records keep growing on the phone with the site (no
+  storage budget yet, sync handover A.3), and there's no Wi-Fi-only setting.
 - **Push notifications.** The Notifications screen shows the inbox the
   server keeps (the same reminders go by email); nothing is pushed yet.
-- **Paper registers** for toolbox talks and sign-ins (photo of the signed
-  sheet, then `method: "paper"`) aren't on the phone yet.
 - **The diary's other sections** (weather times, plant, instructions,
   delays, visitors, deliveries) are kept as saved; only labour by firm is
   edited on the phone.
 - **Amending an incident** is done on the dashboard.
 - **Accepting an invite** in the app: the invite link opens the dashboard.
-- Checked with `npx tsc --noEmit` and a Metro bundle, **not yet run on a
-  device**. The photo flow in particular needs a run against the real API
-  and MinIO.
+- Checked with `npx tsc --noEmit`, `npx expo lint`, a Metro bundle and the
+  sync tests in Node, **not yet run on a device**. The photo flow and the
+  sync in particular need a run against the real API and MinIO: go offline
+  (aeroplane mode) mid-inspection, capture, come back online, and check the
+  Outbox empties.
 
 ## Checks
 
@@ -91,4 +133,9 @@ twice is harmless.
 npx tsc --noEmit
 npx expo lint
 npx expo-doctor
+npm test
 ```
+
+`npm test` runs the offline sync's tests (`test/`) in Node against a fake
+API. It needs Node 22.18 or later, which runs TypeScript by stripping the
+types.

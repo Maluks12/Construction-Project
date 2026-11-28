@@ -13,6 +13,7 @@ import type {
   RetractRequest,
   ViewURL,
   Worker,
+  WorkerChanged,
   WorkerRequest,
 } from "@/lib/types";
 
@@ -31,20 +32,32 @@ function fail(e: unknown, values?: Record<string, string>): FormState {
 }
 
 // Adds a worker under the id made up when the form was shown, or edits one
-// (owners and SHE officers). docs/api/workers.md.
+// (owners and SHE officers). docs/api/workers.md. An edit names the copy it
+// was made from (base_updated_at, SYNC), so a change made meanwhile (on a
+// phone, say) is reported instead of overwritten.
 export async function saveWorker(_: FormState, form: FormData): Promise<FormState> {
   const values = Object.fromEntries(["name", "firm", "clock_number", "trade", "active"].map((k) => [k, field(form, k)]));
+  const base = field(form, "base_updated_at");
   const body: WorkerRequest = {
     name: values.name,
     firm: orNull(values.firm),
     clock_number: orNull(values.clock_number),
     trade: orNull(values.trade),
     active: values.active !== "false",
+    ...(base ? { base_updated_at: base } : {}),
   };
   const id = field(form, "worker_id");
   try {
     await api<Worker>(workerPath(id), { method: "PUT", body });
   } catch (e) {
+    if (e instanceof ApiError && e.status === 409 && e.body.current) {
+      const now = (e.body as unknown as WorkerChanged).current;
+      const shown = [now.name, now.firm, now.clock_number, now.trade].filter(Boolean).join(" · ");
+      return {
+        error: `Someone changed this worker while you were editing it (now ${shown}). Reload the page to see their change, then edit again.`,
+        values,
+      };
+    }
     return fail(e, values);
   }
   revalidatePath("/people");

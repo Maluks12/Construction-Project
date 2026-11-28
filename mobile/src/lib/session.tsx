@@ -1,10 +1,14 @@
-// Who is signed in and which site the phone is working on.
+// Who is signed in and which site the phone is working on. Signing in opens
+// the person's offline copy and outbox (offline.ts) before anything loads,
+// so with no signal the sites and the role come from the phone.
 
 import * as SecureStore from "expo-secure-store";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AppState, Platform } from "react-native";
 
-import { api, clearTokens, hasSession, saveTokens, setSignedOutHandler } from "./api";
+import { api, clearTokens, hasSession, saveTokens, sessionOwner, setSignedOutHandler } from "./api";
+import { loadDeviceId } from "./device";
+import { startOffline, stopOffline } from "./offline";
 import type { Capability, Me, Site, TokenPair } from "./types";
 
 const SITE_KEY = "sp_site";
@@ -30,6 +34,14 @@ export function useSession() {
   const value = useContext(Ctx);
   if (!value) throw new Error("useSession must be used inside SessionProvider");
   return value;
+}
+
+// Opens the signed-in person's offline copy. A failure here (a full disk, a
+// damaged store) leaves the app working online only.
+async function openCopy() {
+  const owner = await sessionOwner();
+  if (!owner) return;
+  await startOffline(owner).catch((e: unknown) => console.error("offline: couldn't open the phone's copy", e));
 }
 
 // SA numbers are often typed as 082 123 4567; the API wants +27821234567.
@@ -61,13 +73,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setSignedOutHandler(() => {
+      // The copy and outbox stay on the phone, locked to this person.
+      stopOffline();
       setMe(null);
       setStatus("out");
     });
     (async () => {
+      await loadDeviceId().catch(() => undefined);
       if (!(await hasSession())) return setStatus("out");
+      await openCopy();
       setStatus("in");
-      // Offline at launch: stay signed in; screens show their own error.
+      // Offline at launch: stay signed in; the phone's copy answers what it
+      // holds, and screens show their own error for the rest.
       await Promise.all([loadSites().catch(() => undefined), loadMe().catch(() => undefined)]);
     })();
     return () => setSignedOutHandler(null);
@@ -102,12 +119,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           },
         });
         await saveTokens(pair);
+        await openCopy();
         setStatus("in");
         await Promise.all([loadSites().catch(() => undefined), loadMe().catch(() => undefined)]);
       },
       async signOut() {
         // Tell the API so the session is revoked there too; sign out locally
-        // even when that can't be reached.
+        // even when that can't be reached. Unsent captures stay on the phone
+        // for when this person signs in again.
+        stopOffline();
         await api<void>("/v1/auth/logout", { method: "POST" }).catch(() => undefined);
         await clearTokens();
         setSites([]);

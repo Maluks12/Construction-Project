@@ -5,7 +5,8 @@ import { View } from "react-native";
 
 import { Button, Field, H, Muted, Notice, PhotoStrip, Screen } from "@/components/ui";
 import { api, sitePath } from "@/lib/api";
-import { takeEvidencePhoto } from "@/lib/evidence";
+import { deviceId } from "@/lib/device";
+import { photoNote, takeEvidencePhoto } from "@/lib/evidence";
 import { formatTime, isoToSASTInput, now, sastInputToISO, shortId } from "@/lib/format";
 import { useSession } from "@/lib/session";
 import { message } from "@/lib/use-load";
@@ -30,7 +31,7 @@ export default function Witness() {
     setError("");
     try {
       const taken = await takeEvidencePhoto(site.id);
-      if (taken) setPhoto({ id: taken.id, note: `${formatTime(taken.capturedAt)} · sealed` });
+      if (taken) setPhoto({ id: taken.id, note: photoNote(formatTime(taken.capturedAt), taken) });
     } catch (e) {
       setError(message(e));
     } finally {
@@ -51,6 +52,7 @@ export default function Witness() {
         statement: statement.trim(),
         taken_at: at,
         evidence_id: photo?.id ?? null,
+        device_id: deviceId(),
       };
       await api<WitnessStatement>(sitePath(site.id, `/incidents/${incidentId}/witness-statements/${statementId}`), { method: "PUT", body });
       router.back();

@@ -71,9 +71,19 @@ Run lint, tsc and build after each change and report the results.
   competencies, medicals, sign-ins and roster, appointments, the H&S file);
   the statutory vault on Organisation; audit packs (queue, follow, download);
   reminders (the regime's lead times and your own reminders); adding someone
-  to a site; evidence (list, view a photo, chain check). Built against
-  `docs/api/*.md`, **not yet run against the real API**: check each write
-  once with it.
+  to a site; evidence (list, view a photo, chain check). ONBOARD: the team's
+  members (Team page, filtered by status) and a member's page (open work,
+  sites, history, changing role or status with a reason); set-up (`/setup`:
+  the progress steps, the worker register from a CSV file with a dry run
+  first, certificates, medicals and company documents in bulk through
+  `POST /v1/files/batch` and `POST /v1/onboarding/documents`); "needs a new
+  owner" on actions (`owner_eligible`: a tab, badges, the compliance page)
+  and a reassign picker of the active owners, SHE officers and this site's
+  supervisors; adding someone to a site from `GET /v1/members`; location
+  order (`position`, the tree in the API's order). SYNC: worker edits send
+  `base_updated_at` and report `WorkerChanged`; the refresh cookie lasts
+  until `refresh_expires_at`. Built against `docs/api/*.md`, **not yet run
+  against the real API**: check each write once with it.
 - **Roles** come from `GET /v1/me` (`lib/site.ts`: `capabilities()`, `can()`),
   not from 403s. They only hide controls; the API enforces every rule.
 - **Uploads** (certificates, letters, H&S file and vault versions) go through
@@ -82,17 +92,19 @@ Run lint, tsc and build after each change and report the results.
   `next.config.ts` raises the Server Action and proxy body limits to 21 MB
   for it.
 - **Sample data only** (`lib/sample.ts`, each page shows a banner): injury
-  on duty, delay claims, subcontractors, sync conflicts; the company details
-  card on Organisation (except the trading name) and the subscription card
-  on Team.
+  on duty, delay claims, subcontractors, sync conflicts (SYNC sends each
+  conflict back to the phone that pushed it, which settles it in its
+  Outbox: the API keeps no list); the company details card on Organisation
+  (except the trading name) and the subscription card on Team.
 - **Not on the dashboard:** answering an inspection, close-outs, taking
   photos, signing toolbox talks and signing people in (phone only); the
   evidence access log (no read endpoint yet).
-- `lib/regime.ts` copies the incident types table from
-  `docs/api/incidents.md`; there is no endpoint for them. Ask the backend
-  for one, or keep the two in step by hand.
+- `lib/regime.ts` reads a regime's incident types from the sync reference
+  bundle (`GET /v1/sync/sites/:siteId/reference`, part `incident_types`),
+  the only endpoint that serves them; its copy of the table in
+  `docs/api/incidents.md` is used only when that call fails.
 - **Blocked on the backend** (see "Requested by the frontend" in
-  `../construction_db/CLAUDE.md`): listing every org member (ONBOARD's
-  `GET /v1/members`; adding to a site offers people on other sites and
-  pending invitees until then); organisation details; reading the evidence
-  access log; sending invites by SMS or email.
+  `../construction_db/CLAUDE.md`): organisation details; reading the
+  evidence access log; sending invites by SMS or email; a list of sync
+  conflicts; billing (BILL), injury on duty (IOD), delay claims (JBCC) and
+  the principal contractor tier (PC).

@@ -39,7 +39,7 @@ export default async function AmendIncidentPage({ params }: PageProps<"/incident
         siteId={site.id}
         incidentId={id}
         version={next}
-        types={incidentTypes(regime?.code)}
+        types={await incidentTypes(site.id, regime?.code)}
         initial={{
           occurred_at: isoToSASTInput(v.occurred_at),
           employer_aware_at: v.employer_aware_at ? isoToSASTInput(v.employer_aware_at) : "",

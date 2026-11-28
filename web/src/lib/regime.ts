@@ -1,9 +1,17 @@
-// Regime facts the API documents but doesn't serve yet.
+// A regime's incident types.
 //
-// docs/api/incidents.md lists a regime's incident types as a table (there is
-// no endpoint for them), so that table is copied here, keyed by the regime
-// code from GET /v1/sites/:siteId/checklists. A new regime or a changed type
-// list needs this file updated to match the doc.
+// The API serves them in one place only: the sync reference bundle
+// (GET /v1/sync/sites/:siteId/reference, part incident_types, docs/api/sync.md),
+// fetched once per request. The table below is the copy of the one in
+// docs/api/incidents.md, keyed by the regime code from
+// GET /v1/sites/:siteId/checklists: used only when that call fails, so a page
+// can still label an incident's types.
+
+import "server-only";
+
+import { ApiError } from "./api";
+import { getReference } from "./data";
+import type { IncidentType } from "./types";
 
 export type IncidentTypeDef = { key: string; label: string; reportable: boolean };
 
@@ -28,8 +36,19 @@ const BY_REGIME: Record<string, IncidentTypeDef[]> = {
   za_construction_2014: ZA_CONSTRUCTION_2014,
 };
 
-// [] for a regime this dashboard doesn't know: the form then says so instead
-// of offering another regime's types.
-export function incidentTypes(regimeCode: string | undefined): IncidentTypeDef[] {
+// The site's regime's types, from the API. [] for a regime with none and no
+// copy here: the form then says so instead of offering another regime's types.
+export async function incidentTypes(siteId: string, regimeCode: string | undefined): Promise<IncidentTypeDef[]> {
+  try {
+    const ref = await getReference(siteId);
+    const part = ref === "forbidden" ? undefined : ref.parts.incident_types;
+    if (Array.isArray(part)) {
+      return (part as IncidentType[]).map(({ key, label, reportable }) => ({ key, label, reportable }));
+    }
+  } catch (e) {
+    // A redirect (signed out) isn't a failed call: let it through.
+    if (!(e instanceof ApiError)) throw e;
+    console.error("incident types: reference request failed", e);
+  }
   return (regimeCode && BY_REGIME[regimeCode]) || [];
 }

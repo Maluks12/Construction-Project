@@ -36,7 +36,7 @@ export default async function DashboardLayout({ children }: LayoutProps<"/">) {
           </span>
         )}
       </Link>
-      <Nav />
+      <Nav setup={me.capabilities.includes("manage_members")} />
       <div className="mt-auto px-3 pt-2">
         <p className="truncate text-sm font-semibold text-side-ink">{me.full_name}</p>
         <p className="truncate text-xs text-side-muted">

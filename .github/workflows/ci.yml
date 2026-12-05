@@ -108,6 +108,9 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: construction_db
+          # amd64 for local/Windows, arm64 for the t4g (Graviton) server.
+          # The Dockerfile cross-compiles, so no QEMU is needed.
+          platforms: linux/amd64,linux/arm64
           push: ${{ env.PUSH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

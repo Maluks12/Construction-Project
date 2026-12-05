@@ -1,9 +1,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -15,6 +17,9 @@ import (
 )
 
 type Config struct {
+	// Env is APP_ENV: development (the default) or production, which refuses
+	// settings that are only safe on a laptop (DEPLOY D9).
+	Env         string
 	DatabaseURL string
 	Port        string
 	JWTSecret   string
@@ -31,7 +36,23 @@ type Config struct {
 	// Proxies whose X-Forwarded-For is believed; empty means none, so the
 	// client IP is the TCP peer. Gin trusts every proxy unless told otherwise.
 	TrustedProxies []string
+	// The header a trusted proxy puts the client IP in; empty keeps Gin's
+	// X-Forwarded-For and X-Real-IP. Behind the Cloudflare tunnel,
+	// CF-Connecting-IP (DEPLOY D8).
+	ClientIPHeader string
+
+	// Redis for the rate limits (DEPLOY D7); empty turns them off, which only
+	// development allows.
+	RedisURL string
 }
+
+// Deployment environments (APP_ENV).
+const (
+	EnvDevelopment = "development"
+	EnvProduction  = "production"
+)
+
+func (c *Config) Production() bool { return c.Env == EnvProduction }
 
 const (
 	defaultRequestTimeout = 10 * time.Second
@@ -59,9 +80,12 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		DatabaseURL: os.Getenv("DATABASE_URL"),
-		Port:        os.Getenv("PORT"),
-		JWTSecret:   os.Getenv("JWT_SECRET"),
+		Env:            os.Getenv("APP_ENV"),
+		ClientIPHeader: strings.TrimSpace(os.Getenv("CLIENT_IP_HEADER")),
+		RedisURL:       os.Getenv("REDIS_URL"),
+		DatabaseURL:    os.Getenv("DATABASE_URL"),
+		Port:           os.Getenv("PORT"),
+		JWTSecret:      os.Getenv("JWT_SECRET"),
 		S3: storage.S3Config{
 			Bucket:          os.Getenv("S3_BUCKET"),
 			Region:          os.Getenv("S3_REGION"),
@@ -142,6 +166,51 @@ func (c *Config) validate() error {
 			return fmt.Errorf("TRUSTED_PROXIES: %q is not an IP address or CIDR", p)
 		}
 	}
+	if c.ClientIPHeader != "" && len(c.TrustedProxies) == 0 {
+		return fmt.Errorf("CLIENT_IP_HEADER is set but TRUSTED_PROXIES is empty: no proxy would be believed")
+	}
+
+	if err := checkEnv(&c.Env); err != nil {
+		return err
+	}
+	if c.Production() {
+		if err := productionDatabaseURL(c.DatabaseURL); err != nil {
+			return err
+		}
+		if c.RedisURL == "" {
+			return fmt.Errorf("in production REDIS_URL is required: the rate limits use it")
+		}
+		if len(c.TrustedProxies) == 0 || c.ClientIPHeader == "" {
+			return fmt.Errorf("in production TRUSTED_PROXIES and CLIENT_IP_HEADER are required: the tunnel is the only way in, and the logs need the client's IP")
+		}
+	}
+	return nil
+}
+
+// checkEnv defaults APP_ENV to development and refuses anything else.
+func checkEnv(env *string) error {
+	switch *env {
+	case "":
+		*env = EnvDevelopment
+	case EnvDevelopment, EnvProduction:
+	default:
+		return fmt.Errorf("APP_ENV must be %s or %s", EnvDevelopment, EnvProduction)
+	}
+	return nil
+}
+
+// productionDatabaseURL: production talks to RDS over TLS, checking the
+// server's certificate against the RDS bundle baked into the image
+// (DEPLOY D4). sslmode=require would encrypt without checking who answers.
+func productionDatabaseURL(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		return errors.New("in production DATABASE_URL must be a postgres:// URL")
+	}
+	q := u.Query()
+	if q.Get("sslmode") != "verify-full" || q.Get("sslrootcert") == "" {
+		return errors.New("in production DATABASE_URL needs sslmode=verify-full and sslrootcert=/etc/ssl/rds/global-bundle.pem")
+	}
 	return nil
 }
 
@@ -158,6 +227,7 @@ func splitList(s string) []string {
 
 // Worker is cmd/worker's configuration.
 type Worker struct {
+	Env         string // APP_ENV, as for the API
 	DatabaseURL string
 	DBMaxConns  int32
 	RedisURL    string // required: the jobs' schedule
@@ -169,7 +239,12 @@ type Worker struct {
 	// packs to ExportBucket (M12).
 	S3           storage.S3Config
 	ExportBucket string
+	// The CloudWatch Logs group the access logs are shipped to (G37, DEPLOY
+	// D10); empty turns the job off, which only development allows.
+	AuditLogGroup string
 }
+
+func (w *Worker) Production() bool { return w.Env == EnvProduction }
 
 const defaultWorkerMaxConns = 5
 
@@ -178,11 +253,13 @@ func LoadWorker() (*Worker, error) {
 		log.Println("Warning: .env file not found, using environment variables")
 	}
 	w := &Worker{
-		DatabaseURL: os.Getenv("DATABASE_URL"),
-		DBMaxConns:  defaultWorkerMaxConns,
-		RedisURL:    os.Getenv("REDIS_URL"),
-		SMTPURL:     os.Getenv("SMTP_URL"),
-		EmailMode:   os.Getenv("EMAIL_MODE"),
+		Env:           os.Getenv("APP_ENV"),
+		AuditLogGroup: os.Getenv("AUDIT_LOG_GROUP"),
+		DatabaseURL:   os.Getenv("DATABASE_URL"),
+		DBMaxConns:    defaultWorkerMaxConns,
+		RedisURL:      os.Getenv("REDIS_URL"),
+		SMTPURL:       os.Getenv("SMTP_URL"),
+		EmailMode:     os.Getenv("EMAIL_MODE"),
 		S3: storage.S3Config{
 			Bucket:          os.Getenv("S3_BUCKET"),
 			Region:          os.Getenv("S3_REGION"),
@@ -230,6 +307,21 @@ func LoadWorker() (*Worker, error) {
 		}
 	default:
 		return nil, fmt.Errorf("EMAIL_MODE must be smtp or log")
+	}
+	if err := checkEnv(&w.Env); err != nil {
+		return nil, err
+	}
+	if w.Production() {
+		if err := productionDatabaseURL(w.DatabaseURL); err != nil {
+			return nil, err
+		}
+		// d-smtp: in production an email is sent or the worker doesn't run.
+		if w.EmailMode == EmailLog {
+			return nil, fmt.Errorf("EMAIL_MODE=log is refused in production: emails would be recorded but never sent")
+		}
+		if w.AuditLogGroup == "" {
+			return nil, fmt.Errorf("in production AUDIT_LOG_GROUP is required: the access logs are shipped off the instance (G37)")
+		}
 	}
 	return w, nil
 }

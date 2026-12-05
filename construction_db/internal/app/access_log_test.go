@@ -147,6 +147,38 @@ func TestAccessLogClientIP(t *testing.T) {
 	}
 }
 
+// Behind the Cloudflare tunnel (DEPLOY D8): CF-Connecting-IP is the client,
+// believed only when the peer is cloudflared; X-Forwarded-For is then ignored,
+// since the tunnel passes on whatever the client wrote in it.
+func TestClientIPBehindTunnel(t *testing.T) {
+	f := newEvidenceFixture(t, "tunnelip")
+	id := uuid.NewString()
+	wantStatus(t, do(t, f.router, http.MethodPut, evidencePath(f.siteA, id), f.owner, declareBody("photo")), http.StatusCreated)
+	headers := map[string]string{"CF-Connecting-IP": "198.51.100.7", "X-Forwarded-For": "203.0.113.9"}
+
+	router := func(proxy string) http.Handler {
+		r, err := NewRouter(context.Background(), testPool, testSecret, testRegistry, testEdition, testStore,
+			HTTPOptions{RequestTimeout: testRequestTimeout, TrustedProxies: []string{proxy}, ClientIPHeader: "CF-Connecting-IP"})
+		if err != nil {
+			t.Fatalf("new router: %v", err)
+		}
+		return r
+	}
+	wantStatus(t, getWith(t, router("192.0.2.1"), evidencePath(f.siteA, id), f.owner, headers), http.StatusOK)
+	wantStatus(t, getWith(t, router("192.168.240.2"), evidencePath(f.siteA, id), f.owner, headers), http.StatusOK)
+
+	rows := accessRows(t, f.siteA)
+	if len(rows) != 2 {
+		t.Fatalf("%d log rows, want 2", len(rows))
+	}
+	if ip := orNone(rows[0].IP); ip != "198.51.100.7" {
+		t.Errorf("peer is cloudflared: logged %s, want CF-Connecting-IP 198.51.100.7", ip)
+	}
+	if ip := orNone(rows[1].IP); ip != "192.0.2.1" {
+		t.Errorf("peer isn't cloudflared: logged %s, want the peer 192.0.2.1", ip)
+	}
+}
+
 func orNone[T any](p *T) any {
 	if p == nil {
 		return "NULL"

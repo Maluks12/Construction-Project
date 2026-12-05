@@ -71,9 +71,10 @@ func (r *recorder) Write(b []byte) (int, error) {
 }
 
 // forwarded are the caller's headers a sub-request keeps: who they are, and
-// what the access logs record (evidence.ClientOf reads the address and the
-// user agent).
-var forwarded = []string{"Authorization", "User-Agent", "X-Forwarded-For", "X-Real-Ip"}
+// what the access logs and rate limits record (evidence.ClientOf reads the
+// address and the user agent). Each IP header counts only when the peer is a
+// trusted proxy (DEPLOY D8), which the sub-request's RemoteAddr keeps.
+var forwarded = []string{"Authorization", "User-Agent", "X-Forwarded-For", "X-Real-Ip", "Cf-Connecting-Ip"}
 
 // serve runs method path through h as the caller of parent, allowed only to
 // reach pattern.

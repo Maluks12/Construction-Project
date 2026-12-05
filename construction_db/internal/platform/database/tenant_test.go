@@ -12,6 +12,25 @@ import (
 	"construction_db/internal/platform/database"
 )
 
+// The worker lists every organisation with no tenant set, through a SECURITY
+// DEFINER function. Under forced RLS its owner would see none (000057).
+func TestWorkerOrgIDs(t *testing.T) {
+	seedRLS(t)
+	ctx := context.Background()
+	var ids []string
+	err := database.WithTenant(ctx, pool, database.Tenant{}, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id::text FROM worker_org_ids() id WHERE id IN ($1, $2) ORDER BY id`, rlsOrgA, rlsOrgB)
+		if err != nil {
+			return err
+		}
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil || !equalStrings(ids, []string{rlsOrgA, rlsOrgB}) {
+		t.Fatalf("worker_org_ids: %v, %v; want both seeded orgs", ids, err)
+	}
+}
+
 // A snapshot transaction must not see a commit made after its first query;
 // a plain WithTenant does, which shows the test can tell them apart.
 func TestWithTenantSnapshot(t *testing.T) {

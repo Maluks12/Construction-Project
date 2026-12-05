@@ -4,12 +4,27 @@ Read `../CLAUDE.md` first (shared rules and the API contract with `web/`).
 Run everything from `construction_db/`; the Go module lives here, not at the
 repo root.
 
-Known risks (each has a DEPLOY task in `docs/BUILD_PLAN.md`):
-- The API connects with the `POSTGRES_USER` superuser and drops privilege
-  with `SET ROLE siteproof_app` on each connection. SQL running in the app
-  could `RESET ROLE`. Production must use a LOGIN role instead.
-- `users` has no RLS (it has no `org_id`). A buggy query could list every
-  user's name, email and mobile across orgs.
+Known risks:
+- **Local dev only:** `docker-compose.yml`'s API still connects as the
+  `POSTGRES_USER` superuser and drops privilege with `SET ROLE
+  siteproof_app`, which SQL could `RESET`. Production and the tests log in
+  as `siteproof_app` itself (DEPLOY D2), and production refuses to start
+  on a privileged session (`database.CheckUnprivileged`).
+- Resolved in DEPLOY: `users` has RLS (000058).
+
+**The database in production is Amazon RDS** (PostgreSQL 16). Its master
+user owns the schema and runs the migrations (`cmd/migrate`). It is
+`rds_superuser` but NOSUPERUSER and has no BYPASSRLS. So:
+- **RLS is enabled, never forced** (000057). The owner bypasses it as owner,
+  which is what the SECURITY DEFINER functions rely on. `siteproof_app` owns
+  nothing, so RLS binds it. A new table: `ENABLE ROW LEVEL SECURITY`, never
+  `FORCE`. `TestRLSCoverage` fails on a forced table.
+- **The tests run like RDS:** `dbtest` applies every migration as
+  `siteproof_owner` (NOSUPERUSER, CREATEROLE, CREATEDB, pg_monitor;
+  `dbtest/initdb.sh`), and the app pool logs in as `siteproof_app`.
+- **No superuser-only statements in migrations.** `pg_control_*` and
+  `pg_stat_activity` need `pg_monitor` on the owner; `migrate preflight`
+  checks it.
 
 Known spec issues:
 - Rev 4 §2.1 says the hash chain is per project; everywhere else says per
@@ -253,7 +268,13 @@ go test ./...                           # needs Docker Desktop running (testcont
 go test -p 4 ./...                      # locally on Windows: at most 4 packages at once
 SITEPROOF_TEST_SAST=00:30 go test -run "$DATE_TESTS" ./internal/app/   # as if at 00:30 SAST (below)
 SITEPROOF_TEST_SAST=23:30 go test -run "$DATE_TESTS" ./internal/app/   # and at 23:30 (M12)
+go run ./cmd/migrate preflight          # DATABASE_URL = the owner's: can this server run the schema?
+go run ./cmd/migrate up                 # embedded migrations, then siteproof_app's password (APP_DB_PASSWORD)
+go run ./cmd/restorecheck               # DATABASE_URL = a restored copy's owner: JSON report, exit 1 on a problem
 ```
+
+Production deploys and the restore drill are in `deploy/RUNBOOK.md` and
+`deploy/RESTORE.md`.
 
 On Windows, run the tests locally with `-p 4`. Several packages each start
 their own Postgres (and MinIO) containers. With every package at once,
@@ -267,11 +288,32 @@ both errors.
 ## Layout
 
 - `cmd/api`: the server.
+- `cmd/migrate` (DEPLOY): `preflight`, `up`, `version`, through
+  `internal/platform/dbadmin`. The migrations are embedded
+  (`migrations/embed.go`), so one image digest pins code and schema.
+- `cmd/restorecheck` (DEPLOY, G38): checks a restored database in one
+  read-only snapshot as its owner. It reports the version, the row counts,
+  every site's chain (`evidence.VerifyChainAsOf`) and every audit-log
+  shipment recomputed. The report holds counts and ids only.
+- `deploy/` (DEPLOY): `compose.prod.yaml`, `deploy.sh` (run on the EC2
+  host through SSM by `.github/workflows/deploy.yml`), `envfiles.py` (SSM
+  parameters to `app.env` and `tunnel.env`), `restore-check.sh`, and the
+  runbooks `RUNBOOK.md` and `RESTORE.md`. CI checks them with compose
+  config, shellcheck and the envfiles tests.
+- `internal/platform/ratelimit` (DEPLOY D7): Redis fixed windows (one Lua
+  script), failing open. `internal/app/ratelimits.go` holds the rules per
+  route; `TestRateLimitTable` holds the numbers. A route belongs there if
+  it's anonymous or moves bytes.
+- `internal/core/auditship` and `internal/platform/cloudlog` (DEPLOY G37):
+  the worker's `audit_ship` job copies the three access logs to CloudWatch
+  Logs, one window per (org, table), each recorded in
+  `audit_log_shipments` with its sha256 (000059).
 - `cmd/worker` (M11): the reminder jobs.
   - **Scheduling:** every 10 s it tries to claim each job in Redis
     (`internal/platform/cache`, `SET NX` for the job's interval); the
     instance that claims it runs it and records `job_runs`.
-  - **Jobs:** `reminders` (15 min), `emails` (1 min), `holidays` (6 h); see
+  - **Jobs:** `reminders` (15 min), `emails` (1 min), `holidays` (6 h),
+    `audit_ship` (1 min, DEPLOY; a no-op without `AUDIT_LOG_GROUP`); see
     `notifications.Schedule`.
   - **Audit packs (M12):** a loop of its own runs `exports.Builder.RunOne`:
     each build, and each idle pass (every 15 s), is a run of job `exports`
@@ -709,9 +751,12 @@ under cmd/.
   those three fields counts as a view and must log it.
 
   Take the client from `evidence.ClientOf(c)`, in every package
-  (`TestAccessLogClientFromClientOf`). `c.ClientIP()` believes
-  `X-Forwarded-For` only from `TRUSTED_PROXIES` (default none; Gin's own
-  default trusts every proxy).
+  (`TestAccessLogClientFromClientOf`). `c.ClientIP()` believes the
+  client IP header only from `TRUSTED_PROXIES` (default none; Gin's own
+  default trusts every proxy). In production the header is
+  `CLIENT_IP_HEADER=CF-Connecting-IP`, trusted from cloudflared's fixed
+  address only, and `X-Forwarded-For` is ignored (DEPLOY D8). Sync
+  sub-requests forward that header (`devicesync/dispatch.go`).
 - Emails compare with `lower()`.
 - `.gitattributes` forces LF for Go files; gofmt in CI depends on it.
 - **Sync (SYNC):** every tenant table is either watched by a sync kind or
@@ -769,7 +814,18 @@ under cmd/.
   `notifications.PullLagLimit` (5 minutes). The function reads
   `pg_stat_activity` as the migration owner: without a superuser owner it
   needs `pg_read_all_stats` (`pg_monitor`), or it sees no other session's
-  write and always passes (DEPLOY, beside `sync_epoch()`'s `pg_control_*`).
+  write and always passes. So does `sync_epoch()`, for `pg_control_*`. The
+  test owner has `pg_monitor`, as the RDS master does (RUNBOOK). `migrate
+  preflight` refuses an owner without it.
+- **Rate-limited routes** answer 429 `"too many requests, try again later"`
+  with `Retry-After` (`ratelimit.Text`). A new anonymous route, or one
+  that issues upload or view URLs, gets a rule in `app.RateLimits` and a
+  line in its `docs/api` page. If Redis is down the limiter lets the
+  request through and logs at error.
+- **New tables** enable RLS and never force it (000057). An append-only
+  log that should leave the instance joins `audit_ship_tables()` and
+  `auditship.Tables` (`TestAuditShipTablesMatchDatabase`), and gets a
+  `ship_xid` column (000059).
 
 ## Status
 
@@ -2676,6 +2732,154 @@ under cmd/.
       dep, the `sync_deletions` dep, the removal trigger, the site reminder
       rule, the no-op PATCH: 5 of 5.
     - **Date tests:** `TestOwnerActive` is `TestOwnerEligible` in DATE_TESTS.
+
+- **DEPLOY, code half** (Sat 5 Dec; branch `deploy-code`). Production is
+  RDS PostgreSQL 16 (`siteproof-db`, 7-day backups), one EC2 t4g.small
+  (af-south-1a) running compose, and a Cloudflare Tunnel. Plan approved
+  with D1–D15. Rigour: full for D1, users RLS and G37; light for the rest,
+  with a test for every refusal. Out of scope: the buckets (d-bucket,
+  d-iam, d-exportbucket, d-s3log) and the final hostname.
+  - **D1 RLS on RDS (000057):** every table `NO FORCE`. The RDS master is
+    neither superuser nor BYPASSRLS. It inherits `siteproof_app` (000008),
+    so under FORCE its SECURITY DEFINER code saw only the current tenant,
+    and nothing before a tenant was known. `dbtest` now runs the
+    migrations as a NOSUPERUSER owner and logs the app in as
+    `siteproof_app`. `TestRLSCoverage` refuses a forced table, an app role
+    that owns a table, and BYPASSRLS. **Re-FORCE mutations: 6 of 6
+    caught:**
+    - `sessions` breaks refresh (401);
+    - `invitations` breaks accept;
+    - `organisations` breaks `worker_org_ids()` (`TestWorkerOrgIDs`, new);
+    - `users` breaks login, in the database and through the API;
+    - any forced table fails `TestRLSCoverage`.
+
+    Re-forcing `organisation_history`, `refresh_tokens` or `organisations`
+    alone (against the reminders test, which passes `OnlyOrgs`) changed no
+    behaviour. Their definer code runs with a tenant, or reads through a
+    table that isn't forced.
+  - **users RLS (000058):** visible as yourself or as a member (any
+    status) of the tenant org; insert needs a tenant (ids chosen first, no
+    RETURNING); update yourself only; no delete. `login_user` and
+    `user_ids_by_contact` are SECURITY DEFINER, granted to `siteproof_app`
+    only. Invite accept sets its password after the tenant switch.
+    `TestUsersRLS`. **Mutations: 15 of 18 caught** (review, Sat 5 Dec):
+    - each read clause dropped;
+    - the insert check `true` or dropped;
+    - `self_update`'s USING widened;
+    - DELETE granted;
+    - each function left to PUBLIC or not SECURITY DEFINER;
+    - `lower()` dropped;
+    - the mobile branch reached with an email given (a new subtest);
+    - signup and invite back to `INSERT … RETURNING`;
+    - accept setting the password before the tenant switch.
+
+    **The three survivors are equivalent:**
+    - Dropping `m.org_id = app_org_id()` from the read clause changes
+      nothing: the subquery reads `org_members`, whose own policy already
+      limits it to the tenant. It stays as defence in depth.
+    - Widening `self_update`'s WITH CHECK changes nothing while USING
+      allows only your own row: a row can't take another user's id (the
+      primary key, and memberships' foreign key).
+    - Signup with `RETURNING` alone works, because its tenant user is
+      already the new id. Choosing the id first is what makes that
+      possible. (Its first run counted as caught with no failing test,
+      a Docker stall; the rerun passed.)
+  - **D2–D4, D9:**
+    - `siteproof_app` is LOGIN; `migrate up` sets its password as a SCRAM
+      verifier computed in Go (`dbadmin.SetAppPassword`,
+      `TestScramVerifierVector`).
+    - `database.CheckUnprivileged` refuses a superuser, BYPASSRLS, a member
+      of `rds_superuser`, a role that can act as a table's owner, or any
+      login but `siteproof_app`. `TestCheckUnprivileged` gives each
+      refusal its own login and checks its reason.
+      `TestProductionChecksTheDatabaseLogin` (archtest) keeps both binaries
+      calling it. **Mutations: 9 of 9 caught** (each refusal, ownership
+      and `rds_superuser` through membership, and either binary skipping
+      the call).
+    - `cmd/migrate` (`preflight`, `up`, `version`) uses embedded
+      migrations. Preflight refuses a forced table, an owner without
+      `pg_monitor` and a privileged app role (`TestPreflight`).
+    - The RDS CA bundle is in the image, pinned by checksum.
+    - `APP_ENV=production` refuses:
+      - `EMAIL_MODE=log`;
+      - any sslmode but `verify-full`;
+      - an API without `REDIS_URL`, `TRUSTED_PROXIES` or
+        `CLIENT_IP_HEADER`;
+      - a worker without `AUDIT_LOG_GROUP`.
+
+      Tested in `TestProductionAPI` and `TestProductionWorker`.
+  - **D8 client IP:** `CLIENT_IP_HEADER` (gin `RemoteIPHeaders`) is
+    trusted only from `TRUSTED_PROXIES`, and sync sub-requests forward it.
+    Tested in `TestClientIPBehindTunnel` and
+    `TestSubRequestKeepsTheClientIP`. **Mutations: 6 of 7 caught:**
+    - the header not installed;
+    - X-Forwarded-For believed first;
+    - every peer trusted;
+    - sync dropping the header;
+    - a header without a proxy accepted;
+    - production without the header.
+
+    The survivor is equivalent: production without a proxy is already
+    refused by the header-needs-a-proxy rule, since production requires
+    the header.
+  - **Open (BUILD_PLAN, before customers use the dashboard):** every
+    dashboard call to the API is server-side, so the per-IP limits and
+    the access logs see the dashboard server's IP. The recommendation is a
+    browser-IP header believed only with a shared secret.
+  - **D7 rate limits:** `internal/platform/ratelimit`, rules in
+    `app.RateLimits`:
+    - login 30/min per IP and 10/15 min per account;
+    - signup 10/h per IP;
+    - refresh 120/min per IP;
+    - invite preview and accept 30/10 min per IP;
+    - uploads and file views 1,500/10 min per user, together.
+
+    A per-user key comes only from a token whose signature checks, so a
+    forged token counts against nobody. A sync push counts each record (a
+    limited record is its own 429 with `retry_after`). Fails open with an
+    error log. Mutations 2 of 2.
+  - **G37 (000059):** `ship_xid` on the three access logs (stamped by a
+    BEFORE trigger, as `sync_xid` is). A window never passes the snapshot's
+    xmin and never splits a transaction. `audit_log_shipments` records
+    each batch's range, row count and sha256. It is append-only, and its
+    AFTER INSERT check refuses a gap, a range past xmin or a digest that
+    doesn't match the rows. The shipper puts first, then records, so a
+    crash re-sends (at least once). A rival shipper's record wins on
+    `audit_log_shipments_once`. Database mutations 13 of 13, Go 2 of 2.
+    `TestAuditShipTablesMatchDatabase` ties `auditship.Tables` to
+    `audit_ship_tables()`.
+  - **G38:** `cmd/restorecheck` (mutations 3 of 3) and
+    `.github/workflows/restore-drill.yml` (quarterly and on demand).
+  - **Deploy:**
+    - `deploy/` (compose, scripts, runbooks);
+    - ci.yml's deploy job (a reusable `deploy.yml`, OIDC, SSM, the image
+      by digest);
+    - no cancelling on main;
+    - `TestCITimeouts` covers every workflow (a job that `uses:` a
+      reusable workflow counts as timed);
+    - actionlint and shellcheck are clean.
+  - **Contract changes** (`docs/api/deploy-handover.md`):
+    - 429 with `Retry-After` on the routes above;
+    - the per-record 429 in a sync push;
+    - `/healthz/jobs` lists `audit_ship`.
+  - **Verification (Sat 5 Dec):**
+    - gofmt and vet are clean.
+    - In the full `go test -race -p 4 ./...` run every package passed except
+      two:
+      - **`TestExportPack`:** its fixture renamed the owner without being
+        the owner, which 000058 now refuses. It now renames as the owner.
+      - **`internal/core/evidence`:** Postgres didn't come up in time
+        (Docker Desktop under load).
+
+      Both packages then passed on a rerun, `internal/app` whole, under
+      `-race`.
+    - The date tests pass as if at 00:30 and at 23:30 SAST.
+    - Migrations 000057–000059 go up, down 3 and up again, run as a
+      NOSUPERUSER owner. The schema dumps match.
+  - **Not in this branch:** D12, the health-detail redaction (its own PR;
+    rules in BUILD_PLAN, DEPLOY). The first deploy, the smoke test and the
+    first restore drill are manual steps (`deploy/RUNBOOK.md`,
+    `deploy/RESTORE.md`).
 
 ## Finding severity
 

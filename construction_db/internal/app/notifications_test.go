@@ -233,6 +233,7 @@ func TestJobRunsAndHealth(t *testing.T) {
 		notifications.JobEmails:    jobs.Emails,
 		notifications.JobHolidays:  jobs.Holidays,
 		notifications.JobExports:   func(context.Context) (int, error) { return 0, nil },
+		notifications.JobAuditShip: func(context.Context) (int, error) { return 0, nil },
 	} {
 		if err := notifications.RecordRun(ctx, testPool, name, "test", fn); err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -364,7 +365,7 @@ func TestEmailUsesTheRecordsZone(t *testing.T) {
 func TestPullLagHealth(t *testing.T) {
 	ctx := context.Background()
 	router := newRouter(t)
-	for _, job := range []string{notifications.JobReminders, notifications.JobEmails, notifications.JobHolidays, notifications.JobExports} {
+	for job := range notifications.Schedule {
 		if err := notifications.RecordRun(ctx, testPool, job, "lagtest", func(context.Context) (int, error) { return 0, nil }); err != nil {
 			t.Fatal(err)
 		}

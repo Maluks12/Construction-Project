@@ -226,6 +226,11 @@ same texts as `PUT /v1/workers/:id` (above), plus:
 
 - 400 `"text must not contain NUL characters"`: a NUL character (`\u0000`) anywhere in the JSON body (any value or key, however nested), the query string or the path, on every endpoint, checked before the token (REG4 review). Postgres text can't store one.
 - 413 `"request body too large; at most 1 MiB"`: on every endpoint, checked before the token (SYNC review).
+- **429 `"too many requests, try again later"`** with a `Retry-After` header
+  (seconds), on uploads and file views only (declare, batch, complete and
+  every `…/view`): one user may make 1,500 of them in 10 minutes, evidence,
+  files, worker records, documents and appointments counted together
+  (DEPLOY). Wait that many seconds before sending any of them again.
 - **503 `"server busy, try again"`** with a `Retry-After` header (seconds):
   the request ran out of time, or waited over 5 seconds for a record another
   request was changing. Retry after that many seconds.

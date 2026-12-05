@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -26,9 +27,13 @@ const MaxConns = 10
 // pooled connections (25P03) and a 10 s lock_timeout firing after about 1 s.
 var Bounds = database.Bounds{LockTimeout: 10 * time.Second}
 
-// Start runs Postgres with every migration applied. app connects like the API
-// (as siteproof_app, under RLS); admin is the superuser, for fixtures the app
-// may not write.
+// AppPassword is siteproof_app's password in the test database (initdb.sh).
+const AppPassword = "test"
+
+// Start runs Postgres with every migration applied by a NOSUPERUSER owner, as
+// on RDS (initdb.sh). app logs in as siteproof_app like the API in
+// production, under RLS; admin is the superuser, for fixtures the app may
+// not write.
 func Start(ctx context.Context) (app, admin *pgxpool.Pool, cleanup func(), err error) {
 	return StartAt(ctx, 0)
 }
@@ -42,18 +47,23 @@ func StartAt(ctx context.Context, offset time.Duration) (app, admin *pgxpool.Poo
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	dir, err := sourceDir()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	copies := make([]testcontainers.ContainerFile, len(files))
+	for i, f := range files {
+		copies[i] = testcontainers.ContainerFile{HostFilePath: f, ContainerFilePath: "/siteproof-migrations/" + filepath.Base(f), FileMode: 0o644}
+	}
 	opts := []testcontainers.ContainerCustomizer{
 		postgres.WithDatabase("siteproof_test"),
 		postgres.WithUsername("test"),
 		postgres.WithPassword("test"),
-		postgres.WithOrderedInitScripts(files...),
+		testcontainers.WithFiles(copies...),
+		postgres.WithInitScripts(filepath.Join(dir, "initdb.sh")),
 		postgres.BasicWaitStrategies(),
 	}
 	if offset != 0 {
-		dir, err := sourceDir()
-		if err != nil {
-			return nil, nil, nil, err
-		}
 		opts = append(opts,
 			testcontainers.WithDockerfile(testcontainers.FromDockerfile{
 				Context: filepath.Join(dir, "faketime"), Repo: "siteproof-postgres-faketime", Tag: "16", KeepImage: true,
@@ -82,23 +92,30 @@ func StartAt(ctx context.Context, offset time.Duration) (app, admin *pgxpool.Poo
 		return nil, nil, nil, err
 	}
 
-	url, err := ctr.ConnectionString(ctx, "sslmode=disable")
+	adminURL, err := ctr.ConnectionString(ctx, "sslmode=disable")
 	if err != nil {
 		_ = testcontainers.TerminateContainer(ctr)
 		return nil, nil, nil, fmt.Errorf("connection string: %w", err)
 	}
+	u, err := url.Parse(adminURL)
+	if err != nil {
+		_ = testcontainers.TerminateContainer(ctr)
+		return nil, nil, nil, fmt.Errorf("parse connection string: %w", err)
+	}
+	u.User = url.UserPassword(database.AppRole, AppPassword)
+	appURL := u.String()
 
 	bounds := Bounds
 	if offset != 0 {
 		bounds = database.Bounds{}
 	}
-	app, err = database.Connect(ctx, url, MaxConns, bounds)
+	app, err = database.Connect(ctx, appURL, MaxConns, bounds)
 	if err != nil {
 		_ = testcontainers.TerminateContainer(ctr)
 		return nil, nil, nil, fmt.Errorf("connect: %w", err)
 	}
 
-	admin, err = pgxpool.New(ctx, url)
+	admin, err = pgxpool.New(ctx, adminURL)
 	if err != nil {
 		app.Close()
 		_ = testcontainers.TerminateContainer(ctr)

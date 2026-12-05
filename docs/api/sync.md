@@ -196,6 +196,13 @@ endpoint's path, no query) and `body`. `ref` is yours, echoed in the result.
 - **Each result is its endpoint's own**: `status`, `body`, and
   `retry_after` (seconds) when it sent `Retry-After`. 201 created, 200 the
   identical record again, 409 a conflict, 404 its parent isn't there (yet).
+- **A rate-limited record** (DEPLOY) answers its own `status` 429
+  `"too many requests, try again later"` with `retry_after` (seconds), and
+  the batch goes on: the limit is per route, so the records after it that
+  aren't uploads or file views still land. Keep only the limited records
+  queued, in their order, and push them again after `retry_after`; don't
+  resend the whole batch for them. Uploads and file views (declarations,
+  `complete`, `view`) share one budget per user, 1,500 per 10 minutes.
 - **A record naming a photo still uploading** gets its endpoint's 409
   `"evidence not verified yet"` (or `"file not verified yet"`). Keep it
   queued; push it again after that photo's `complete`.

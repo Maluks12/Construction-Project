@@ -14,6 +14,10 @@ under another edition's regime is 404 `"site not found"`.
 Any endpoint can answer 503 `"server busy, try again"` with a `Retry-After`
 header (seconds): it ran out of time, or waited over 5 seconds for a record
 another request was changing; retry after that many seconds.
+The appointment `view` can also answer 429 `"too many requests, try again
+later"` with a `Retry-After` header (seconds): one user may make 1,500
+uploads and file views in 10 minutes across the API (DEPLOY). Wait that many
+seconds before sending any of them again.
 
 Roles: owners and SHE officers record and retract; supervisors read their own
 sites. Other roles get 403 `"forbidden"`.

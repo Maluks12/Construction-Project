@@ -1,0 +1,133 @@
+# Production on the EC2 host (DEPLOY D8, D14). deploy.sh runs it as project
+# "siteproof" from /opt/siteproof, with SITEPROOF_IMAGE set to the image by
+# digest. Nothing publishes a port: the only way in is the Cloudflare tunnel.
+#
+# Networks: cloudflared and the API share "edge", where cloudflared has a
+# fixed address; the API believes CF-Connecting-IP from that address only.
+# The API, the worker and Redis share "backend", so cloudflared can't reach
+# Redis or the worker. Both have outbound access (RDS, S3, SES, CloudWatch).
+
+name: siteproof
+
+x-app: &app
+  image: ${SITEPROOF_IMAGE:?set by deploy.sh}
+  restart: unless-stopped
+  env_file: /opt/siteproof/app.env
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  depends_on:
+    redis:
+      condition: service_healthy
+
+x-logs: &logs
+  driver: awslogs
+  options: &logopts
+    awslogs-region: af-south-1
+    awslogs-group: /siteproof/prod/app
+    # Never block a container on CloudWatch: a full buffer drops lines.
+    mode: non-blocking
+    max-buffer-size: 4m
+
+services:
+  api:
+    <<: *app
+    environment: &env
+      APP_ENV: production
+      REDIS_URL: redis://redis:6379/0
+      S3_REGION: af-south-1
+      # TODO(d-bucket, d-exportbucket): S3_BUCKET, S3_EXPORT_BUCKET and
+      # EVIDENCE_LOCK_MODE come from SSM; smoke buckets until go-live (RUNBOOK).
+      TRUSTED_PROXIES: 192.168.240.2/32
+      CLIENT_IP_HEADER: CF-Connecting-IP
+      EMAIL_MODE: smtp
+      AUDIT_LOG_GROUP: /siteproof/prod/audit
+    mem_limit: 512m
+    networks: [edge, backend]
+    logging:
+      <<: *logs
+      options:
+        <<: *logopts
+        awslogs-stream: api
+
+  worker:
+    <<: *app
+    entrypoint: ["/worker"]
+    environment: *env
+    mem_limit: 512m
+    networks: [backend]
+    logging:
+      <<: *logs
+      options:
+        <<: *logopts
+        awslogs-stream: worker
+
+  redis:
+    # 7.4-alpine, multi-arch index, 5 Dec 2026.
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    restart: unless-stopped
+    # Rate-limit counters and job claims. noeviction: when full, writes fail
+    # (the rate limiter then lets requests through, logged) rather than
+    # dropping job claims.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec",
+              "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    mem_limit: 320m
+    volumes: [redisdata:/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging:
+      <<: *logs
+      options:
+        <<: *logopts
+        awslogs-stream: redis
+
+  cloudflared:
+    # The latest release on 5 Dec 2026 (built 3 Dec), multi-arch index.
+    image: cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    # TUNNEL_TOKEN only: cloudflared never sees the app's secrets.
+    env_file: /opt/siteproof/tunnel.env
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    networks:
+      edge:
+        ipv4_address: 192.168.240.2
+    depends_on: [api]
+    logging:
+      <<: *logs
+      options:
+        <<: *logopts
+        awslogs-stream: cloudflared
+
+  # Run by deploy.sh only: `docker compose run --rm migrate preflight|up`,
+  # with the RDS master user's DATABASE_URL and PGPASSWORD (never in a file).
+  migrate:
+    image: ${SITEPROOF_IMAGE:?set by deploy.sh}
+    profiles: [tools]
+    entrypoint: ["/migrate"]
+    env_file: /opt/siteproof/app.env
+    environment:
+      APP_ENV: production
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [backend]
+
+networks:
+  edge:
+    name: siteproof_edge
+    ipam:
+      # Outside the VPC (172.31.0.0/16), so nothing in AWS is shadowed.
+      config: [{subnet: 192.168.240.0/28}]
+  backend:
+    name: siteproof_backend
+
+volumes:
+  redisdata:

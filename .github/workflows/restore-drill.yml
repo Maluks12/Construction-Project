@@ -1,0 +1,121 @@
+name: Restore drill
+
+# G38 (DEPLOY D11): restore the latest automated RDS snapshot to a throwaway
+# instance, check it with /restorecheck on the EC2 host, then delete it.
+# The run summary is the quarterly evidence. Runbook: construction_db/deploy/RESTORE.md.
+#
+# GitHub assumes siteproof-restore-drill through OIDC (trust: this
+# repository's "restore-drill" environment). It may restore, modify and
+# delete only instances named siteproof-restore-*, and send the check to the
+# one EC2 host. The restored instance's master password is a fresh secret
+# RDS creates (ManageMasterUserPassword); only the EC2 host reads it.
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 1 Jan, Apr, Jul and Oct, 06:00 SAST (04:00 UTC).
+    - cron: '0 4 1 1,4,7,10 *'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: restore-drill
+  cancel-in-progress: false
+
+jobs:
+  drill:
+    name: Restore and check
+    runs-on: ubuntu-latest
+    environment: restore-drill
+    timeout-minutes: 120
+    env:
+      SOURCE: siteproof-db
+      DRILL: siteproof-restore-${{ github.run_id }}
+      INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_RESTORE_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 7200
+
+      - name: Restore the latest snapshot
+        run: |
+          set -euo pipefail
+          # The backticks are JMESPath literals, not shell.
+          # shellcheck disable=SC2016
+          snap=$(aws rds describe-db-snapshots --db-instance-identifier "$SOURCE" --snapshot-type automated \
+                 --query 'reverse(sort_by(DBSnapshots[?Status==`available`], &SnapshotCreateTime))[0].[DBSnapshotIdentifier,SnapshotCreateTime]' \
+                 --output text)
+          read -r id taken <<<"$snap"
+          [[ -n $id && $id != None ]] || { echo "no automated snapshot of $SOURCE"; exit 1; }
+          # shellcheck disable=SC2016
+          read -r subnets sgs <<<"$(aws rds describe-db-instances --db-instance-identifier "$SOURCE" \
+                 --query 'DBInstances[0].[DBSubnetGroup.DBSubnetGroupName, join(`,`, VpcSecurityGroups[].VpcSecurityGroupId)]' --output text)"
+          echo "Snapshot \`$id\`, taken $taken" >> "$GITHUB_STEP_SUMMARY"
+          IFS=, read -ra sg_ids <<<"$sgs"
+          aws rds restore-db-instance-from-db-snapshot --db-instance-identifier "$DRILL" --db-snapshot-identifier "$id" \
+            --db-instance-class db.t4g.micro --db-subnet-group-name "$subnets" --vpc-security-group-ids "${sg_ids[@]}" \
+            --no-publicly-accessible --no-multi-az --no-deletion-protection \
+            --tags Key=purpose,Value=restore-drill Key=run,Value=${{ github.run_id }} >/dev/null
+          aws rds wait db-instance-available --db-instance-identifier "$DRILL"
+
+      - name: Give it a fresh managed master password
+        run: |
+          set -euo pipefail
+          # The snapshot keeps the production master password of its day,
+          # which nobody should read. RDS sets a new random one in a new
+          # secret, deleted with the instance.
+          existing=$(aws rds describe-db-instances --db-instance-identifier "$DRILL" \
+            --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text)
+          if [[ $existing == None ]]; then
+            aws rds modify-db-instance --db-instance-identifier "$DRILL" --manage-master-user-password --apply-immediately >/dev/null
+          fi
+          for _ in $(seq 1 60); do
+            read -r status secret <<<"$(aws rds describe-db-instances --db-instance-identifier "$DRILL" \
+              --query 'DBInstances[0].[DBInstanceStatus, MasterUserSecret.SecretStatus]' --output text)"
+            [[ $status == available && $secret == active ]] && break
+            sleep 20
+          done
+          [[ $status == available && $secret == active ]] || { echo "status $status, secret $secret"; exit 1; }
+
+      - name: Check it on the server
+        run: |
+          set -euo pipefail
+          read -r host arn <<<"$(aws rds describe-db-instances --db-instance-identifier "$DRILL" \
+            --query 'DBInstances[0].[Endpoint.Address, MasterUserSecret.SecretArn]' --output text)"
+          script=$(gzip -9c construction_db/deploy/restore-check.sh | base64 -w0)
+          jq -n --arg s "$script" --arg host "$host" --arg arn "$arn" '{commands: [
+              "set -euo pipefail",
+              "echo \($s) | base64 -d | gunzip > /opt/siteproof/restore-check.sh",
+              "bash /opt/siteproof/restore-check.sh \($host) \($arn)"
+            ], executionTimeout: ["2400"]}' > params.json
+          cmd=$(aws ssm send-command --instance-ids "$INSTANCE_ID" --document-name AWS-RunShellScript \
+                --comment "restore drill ${{ github.run_id }}" --parameters file://params.json \
+                --query Command.CommandId --output text)
+          for _ in $(seq 1 250); do
+            sleep 10
+            status=$(aws ssm get-command-invocation --command-id "$cmd" --instance-id "$INSTANCE_ID" \
+                     --query Status --output text 2>/dev/null || echo Pending)
+            case $status in Pending|InProgress|Delayed) continue ;; esac
+            break
+          done
+          out=$(aws ssm get-command-invocation --command-id "$cmd" --instance-id "$INSTANCE_ID" --output json)
+          report=$(echo "$out" | jq -r .StandardOutputContent)
+          echo "$out" | jq -r .StandardErrorContent >&2
+          { echo "### restorecheck: $status"; echo '```json'; echo "$report"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [[ $status == Success ]]
+
+      - name: Delete the drill instance
+        if: always()
+        run: |
+          # Its managed secret goes with it. No final snapshot: it is a copy.
+          if aws rds describe-db-instances --db-instance-identifier "$DRILL" >/dev/null 2>&1; then
+            aws rds delete-db-instance --db-instance-identifier "$DRILL" --skip-final-snapshot --delete-automated-backups >/dev/null
+            aws rds wait db-instance-deleted --db-instance-identifier "$DRILL"
+            echo "Deleted \`$DRILL\`" >> "$GITHUB_STEP_SUMMARY"
+          fi

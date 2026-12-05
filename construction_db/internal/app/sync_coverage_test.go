@@ -51,6 +51,7 @@ var syncServerOnly = map[string]string{
 	"audit_export_evidence":     "exports are server-only",
 	"audit_export_files":        "exports are server-only",
 	"audit_export_downloads":    "exports are server-only",
+	"audit_log_shipments":       "the worker's G37 shipping record",
 	"audit_export_backoff":      "exports are server-only",
 	"sync_generation":           "the sync epoch itself (D2)",
 	"schema_migrations":         "migrate's bookkeeping",

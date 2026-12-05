@@ -1,6 +1,7 @@
 // The worker runs the reminder jobs (M11): every few seconds it tries to
 // claim each due job in Redis; the instance that claims it runs it, recorded
-// in job_runs. Correctness never depends on Redis: Postgres refuses a second
+// in job_runs, as is audit_ship (G37: the append-only logs to CloudWatch).
+// Correctness never depends on Redis: Postgres refuses a second
 // copy of any reminder and any second send.
 //
 // It also builds audit packs (M12) in a loop of its own, so a long build
@@ -17,10 +18,12 @@ import (
 	"syscall"
 	"time"
 
+	"construction_db/internal/core/auditship"
 	"construction_db/internal/core/exports"
 	"construction_db/internal/core/notifications"
 	"construction_db/internal/editions/construction"
 	"construction_db/internal/platform/cache"
+	"construction_db/internal/platform/cloudlog"
 	"construction_db/internal/platform/config"
 	"construction_db/internal/platform/database"
 	"construction_db/internal/platform/mail"
@@ -56,6 +59,14 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
+	// Production logs in as siteproof_app, never a role that gets past RLS
+	// (DEPLOY D2).
+	if cfg.Production() {
+		if err := database.CheckUnprivileged(ctx, pool); err != nil {
+			slog.Error("database login", "error", err)
+			os.Exit(1)
+		}
+	}
 	if err := regimes.CheckDatabase(ctx, pool, reg); err != nil {
 		slog.Error("check regimes", "error", err)
 		os.Exit(1)
@@ -77,6 +88,17 @@ func main() {
 		}
 	}
 	jobs := &notifications.Jobs{Pool: pool, Registry: reg, Mailer: mailer}
+	// G37: the append-only logs to CloudWatch. Production requires
+	// AUDIT_LOG_GROUP (config); without it in development nothing is shipped.
+	shipper := &auditship.Shipper{Pool: pool}
+	if cfg.AuditLogGroup != "" {
+		sink, err := cloudlog.New(ctx, cfg.S3.Region, cfg.AuditLogGroup)
+		if err != nil {
+			slog.Error("audit log sink", "error", err)
+			os.Exit(1)
+		}
+		shipper.Sink = sink
+	}
 	host, _ := os.Hostname()
 	instance := host + "-" + time.Now().UTC().Format("150405")
 	// In this order: a holiday may move a deadline, a reminder queues an
@@ -88,6 +110,7 @@ func main() {
 		{notifications.JobHolidays, jobs.Holidays},
 		{notifications.JobReminders, func(ctx context.Context) (int, error) { return jobs.Reminders(ctx, time.Now()) }},
 		{notifications.JobEmails, jobs.Emails},
+		{notifications.JobAuditShip, shipper.Run},
 	}
 	evidenceStore, err := storage.NewS3(ctx, cfg.S3)
 	if err != nil {

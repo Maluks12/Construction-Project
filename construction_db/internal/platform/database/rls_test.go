@@ -96,6 +96,7 @@ type rlsTable struct {
 
 // In foreign-key-safe delete order.
 var rlsTables = []rlsTable{
+	{"audit_log_shipments", "org_id", rlsOrgA, rlsOrgB, "", deleteDenied},
 	{"audit_export_downloads", "org_id", rlsOrgA, rlsOrgB, "", deleteDenied},
 	{"audit_export_files", "org_id", rlsOrgA, rlsOrgB, "", deleteDenied},
 	{"audit_export_evidence", "org_id", rlsOrgA, rlsOrgB, "", deleteDenied},
@@ -352,7 +353,25 @@ var seedOnce = sync.OnceValue(func() error {
 			}
 		}
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	// A shipment of each org's access log (000059), once the rows have
+	// committed: a shipment ends below every open transaction.
+	for _, org := range []string{rlsOrgA, rlsOrgB} {
+		err := database.WithTenant(ctx, admin, database.Tenant{OrgID: org}, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `
+				INSERT INTO audit_log_shipments (org_id, table_name, from_xid, to_xid, row_count, batch_sha256, destination)
+				SELECT app_org_id(), 'evidence_access_log', w.from_xid, w.to_xid, d.row_count, d.sha256, 'rls-seed'
+				FROM audit_ship_window('evidence_access_log', 1000) w,
+				     audit_ship_digest('evidence_access_log', w.from_xid, w.to_xid) d`)
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("seed shipment: %w", err)
+		}
+	}
+	return nil
 })
 
 func seedRLS(t *testing.T) {
@@ -504,6 +523,8 @@ func TestRLSWrites(t *testing.T) {
 				[]any{rlsOrgB, "4b000000-0000-0000-0000-00000000000b", rlsSiteB, rlsEvidenceB}},
 			"audit_export_files": {`INSERT INTO audit_export_files (org_id, export_id, file_id) VALUES ($1, $2, $3)`,
 				[]any{rlsOrgB, "4b000000-0000-0000-0000-00000000000b", rlsFileB}},
+			"audit_log_shipments": {`INSERT INTO audit_log_shipments (org_id, table_name, from_xid, to_xid, row_count, batch_sha256, destination)
+			  VALUES ($1, 'evidence_access_log', '0', '1', 1, $2, 'smuggled')`, []any{rlsOrgB, hash32(9)}},
 			"audit_export_downloads": {`INSERT INTO audit_export_downloads (org_id, export_id, user_id) VALUES ($1, $2, $3)`,
 				[]any{rlsOrgB, "4b000000-0000-0000-0000-00000000000b", rlsUserB}},
 			// History is written only by triggers: the app has no INSERT at all.
@@ -605,7 +626,6 @@ func TestRLSWrites(t *testing.T) {
 
 // Tables that are deliberately outside RLS.
 var rlsAllowlist = []string{
-	"users",                     // no org_id; accepted risk, see BUILD_PLAN DEPLOY
 	"regulatory_regimes",        // public system data, read-only to siteproof_app
 	"public_holidays",           // the holiday calendar (000015): public data, read-only to siteproof_app
 	"holiday_calendar_coverage", // the calendar's date range (000015): same
@@ -650,7 +670,9 @@ func loadRLSCatalog(t *testing.T, db querier) []tableRLS {
 }
 
 // coverageProblems: every table with org_id, and every public table not on the
-// allowlist, must have RLS enabled and forced with at least one policy.
+// allowlist, must have RLS enabled but not forced (DEPLOY D1: forced, it
+// binds the non-superuser owner on RDS, so every SECURITY DEFINER function
+// sees no rows), with at least one policy.
 func coverageProblems(tables []tableRLS) []string {
 	var out []string
 	for _, x := range tables {
@@ -664,8 +686,8 @@ func coverageProblems(tables []tableRLS) []string {
 		if !x.enabled {
 			out = append(out, x.name+": RLS not enabled")
 		}
-		if !x.forced {
-			out = append(out, x.name+": RLS not forced")
+		if x.forced {
+			out = append(out, x.name+": RLS forced")
 		}
 		if x.policies == 0 {
 			out = append(out, x.name+": no policy")
@@ -720,8 +742,61 @@ func TestRLSCoverage(t *testing.T) {
 		probe(t, `CREATE TABLE rls_probe_indirect (session_id uuid)`, "rls_probe_indirect: no policy")
 	})
 	t.Run("catches RLS switched off on a tenant table", func(t *testing.T) {
-		probe(t, `ALTER TABLE sites NO FORCE ROW LEVEL SECURITY`, "sites: RLS not forced")
+		probe(t, `ALTER TABLE sites DISABLE ROW LEVEL SECURITY`, "sites: RLS not enabled")
 	})
+	t.Run("catches a forced table", func(t *testing.T) {
+		probe(t, `ALTER TABLE sites FORCE ROW LEVEL SECURITY`, "sites: RLS forced")
+	})
+}
+
+// TestRolesAsInProduction: the app logs in as siteproof_app, which can't get
+// past RLS (no superuser, no BYPASSRLS, owns nothing, since an owner bypasses
+// unforced RLS), and the schema's owner is not a superuser, as on RDS. With a
+// superuser owner the SECURITY DEFINER code would pass here and fail there.
+func TestRolesAsInProduction(t *testing.T) {
+	ctx := context.Background()
+	var session, current string
+	if err := pool.QueryRow(ctx, `SELECT session_user, current_user`).Scan(&session, &current); err != nil {
+		t.Fatal(err)
+	}
+	if session != database.AppRole || current != database.AppRole {
+		t.Errorf("app pool is session %s, current %s; want %s for both", session, current, database.AppRole)
+	}
+
+	var super, bypass bool
+	if err := admin.QueryRow(ctx, `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = $1`, database.AppRole).Scan(&super, &bypass); err != nil {
+		t.Fatal(err)
+	}
+	if super || bypass {
+		t.Errorf("%s: superuser %v, bypassrls %v; want neither", database.AppRole, super, bypass)
+	}
+
+	var owned []string
+	rows, err := admin.Query(ctx, `
+		SELECT c.relname FROM pg_class c
+		WHERE c.relnamespace = 'public'::regnamespace AND c.relowner = $1::regrole
+		UNION ALL
+		SELECT p.proname FROM pg_proc p
+		WHERE p.pronamespace = 'public'::regnamespace AND p.proowner = $1::regrole`, database.AppRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owned, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatal(err)
+	}
+	if len(owned) > 0 {
+		t.Errorf("%s owns %v; an owner bypasses RLS", database.AppRole, owned)
+	}
+
+	var owner string
+	if err := admin.QueryRow(ctx, `
+		SELECT r.rolname, r.rolsuper FROM pg_class c JOIN pg_roles r ON r.oid = c.relowner
+		WHERE c.oid = 'public.organisations'::regclass`).Scan(&owner, &super); err != nil {
+		t.Fatal(err)
+	}
+	if super || owner == database.AppRole {
+		t.Errorf("organisations is owned by %s (superuser %v); want a non-superuser owner, as on RDS", owner, super)
+	}
 }
 
 func TestTokenLookups(t *testing.T) {

@@ -32,6 +32,7 @@ import (
 	"construction_db/internal/platform/clock"
 	"construction_db/internal/platform/health"
 	"construction_db/internal/platform/httpapi"
+	"construction_db/internal/platform/ratelimit"
 	"construction_db/internal/platform/storage"
 	"construction_db/internal/regimes"
 )
@@ -41,9 +42,19 @@ type HTTPOptions struct {
 	RequestTimeout time.Duration // every request's deadline
 	// Proxies whose X-Forwarded-For sets the client IP; nil trusts none.
 	TrustedProxies []string
+	// ClientIPHeader replaces X-Forwarded-For and X-Real-IP as the header a
+	// trusted proxy names the client in: CF-Connecting-IP behind the
+	// Cloudflare tunnel (DEPLOY D8). Empty keeps Gin's two.
+	ClientIPHeader string
 	// Clock is "now" for the services that date things; nil is the real
 	// time. Tests set it to run as if at another hour.
 	Clock clock.Clock
+	// RateLimiter counts requests against RateLimits (DEPLOY D7); nil limits
+	// nothing (dev and most tests).
+	RateLimiter *ratelimit.Limiter
+	// RateLimits overrides the rule table; nil is app.RateLimits. Tests set
+	// small limits.
+	RateLimits map[string][]ratelimit.Rule
 	// Exports is the bucket audit packs are downloaded from (M12); nil
 	// leaves the exports routes out.
 	Exports storage.Store
@@ -65,12 +76,24 @@ func NewRouter(ctx context.Context, pool *pgxpool.Pool, jwtSecret string, reg *r
 	if err := router.SetTrustedProxies(opts.TrustedProxies); err != nil {
 		return nil, fmt.Errorf("new router: trusted proxies: %w", err)
 	}
+	// Only that header, and only from a trusted peer: X-Forwarded-For through
+	// the tunnel carries whatever the client wrote in it.
+	if opts.ClientIPHeader != "" {
+		router.RemoteIPHeaders = []string{opts.ClientIPHeader}
+	}
 	// Recovery outermost, so a panic is still a 500; then one deadline for
 	// everything after it, auth included.
 	// No NUL reaches a handler (REG4 review R4); before auth, so it holds for every route.
 	// A sync sub-request reaches only the route it was checked against (SYNC D6).
 	// The push's own body is checked record by record (SYNC review 2).
-	router.Use(gin.Recovery(), httpapi.Deadline(opts.RequestTimeout), httpapi.RejectNUL(devicesync.PushRoute), devicesync.GuardSubRequests())
+	// Rate limits after routing (they key on the route pattern) and after
+	// RejectNUL (login's reads the bounded body); a sync sub-request passes
+	// through them too, so each pushed record is counted on its own route.
+	limits := opts.RateLimits
+	if limits == nil {
+		limits = RateLimits(ed.Name(), jwtSecret)
+	}
+	router.Use(gin.Recovery(), httpapi.Deadline(opts.RequestTimeout), httpapi.RejectNUL(devicesync.PushRoute), devicesync.GuardSubRequests(), opts.RateLimiter.Middleware(limits))
 
 	router.GET("/healthz", health.Handler(pool))
 	router.GET("/healthz/jobs", notifications.JobsHealth(pool, opts.Clock))

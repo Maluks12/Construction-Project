@@ -68,6 +68,13 @@ Shape rules both sides rely on:
   malformed id), 409 conflict, 413 a body over 1 MiB (every route), 500 `"internal error"`, 503 `"server busy,
   try again"` with a `Retry-After` header (seconds): the request ran out of
   time; retry after that many seconds.
+- 429 `"too many requests, try again later"` with a `Retry-After` header
+  (seconds) on the rate-limited routes (DEPLOY D7): login (30 a minute per
+  client IP, 10 per 15 minutes per account), signup (10 an hour per IP),
+  refresh (120 a minute per IP), invite preview and accept (30 per 10
+  minutes per IP), and uploads and file views (1,500 per 10 minutes per
+  user, all of them together). Wait that many seconds. In a sync push a
+  limited record is its own result (`status` 429, `retry_after`).
 - Phone numbers are E.164 (`+27820000001`).
 - Access token 15 min; refresh token 30 days, rotated, with reuse detection (a
   refresh token used twice revokes the whole session).

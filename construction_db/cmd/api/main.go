@@ -15,6 +15,7 @@ import (
 	"construction_db/internal/editions/construction"
 	"construction_db/internal/platform/config"
 	"construction_db/internal/platform/database"
+	"construction_db/internal/platform/ratelimit"
 	"construction_db/internal/platform/storage"
 	"construction_db/internal/regimes"
 )
@@ -52,9 +53,17 @@ func main() {
 	}
 	defer pool.Close()
 	slog.Info("database pool", "max_conns", cfg.DBMaxConns, "request_timeout", cfg.RequestTimeout.String(),
-		"trusted_proxies", cfg.TrustedProxies, "lock_timeout", database.APIBounds.LockTimeout.String(),
+		"trusted_proxies", cfg.TrustedProxies, "client_ip_header", cfg.ClientIPHeader, "rate_limits", cfg.RedisURL != "", "lock_timeout", database.APIBounds.LockTimeout.String(),
 		"idle_in_transaction_timeout", database.APIBounds.IdleInTransaction.String())
 
+	// Production logs in as siteproof_app, never a role that gets past RLS
+	// (DEPLOY D2).
+	if cfg.Production() {
+		if err := database.CheckUnprivileged(ctx, pool); err != nil {
+			slog.Error("database login", "error", err)
+			os.Exit(1)
+		}
+	}
 	if err := regimes.CheckDatabase(ctx, pool, reg); err != nil {
 		slog.Error("check regimes", "error", err)
 		os.Exit(1)
@@ -77,8 +86,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Rate limits (DEPLOY D7): required in production (config); without
+	// REDIS_URL in development nothing is limited. Once running, an
+	// unreachable Redis lets requests through (fail open).
+	var limiter *ratelimit.Limiter
+	if cfg.RedisURL != "" {
+		if limiter, err = ratelimit.Connect(ctx, cfg.RedisURL); err != nil {
+			slog.Error("connect rate limiter", "error", err)
+			os.Exit(1)
+		}
+		defer limiter.Close()
+	}
+
 	router, err := app.NewRouter(ctx, pool, cfg.JWTSecret, reg, construction.New(), store,
-		app.HTTPOptions{RequestTimeout: cfg.RequestTimeout, TrustedProxies: cfg.TrustedProxies, Exports: exportStore})
+		app.HTTPOptions{RequestTimeout: cfg.RequestTimeout, TrustedProxies: cfg.TrustedProxies, ClientIPHeader: cfg.ClientIPHeader,
+			Exports: exportStore, RateLimiter: limiter})
 	if err != nil {
 		slog.Error("build router", "error", err)
 		os.Exit(1)

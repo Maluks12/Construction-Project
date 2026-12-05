@@ -147,34 +147,25 @@ func isNotFound(err error) bool {
 }
 
 func findOrCreateUser(ctx context.Context, db DBTX, email, mobile *string, fullName string) (string, error) {
-	var byEmail, byMobile string
-
-	if email != nil {
-		id, err := FindUserIDByEmail(ctx, db, *email)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return "", err
-		}
-		byEmail = id
-	}
-
-	if mobile != nil {
-		id, err := FindUserIDByMobile(ctx, db, *mobile)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return "", err
-		}
-		byMobile = id
+	byEmail, byMobile, err := UserIDsByContact(ctx, db, email, mobile)
+	if err != nil {
+		return "", err
 	}
 
 	switch {
-	case byEmail != "" && byMobile != "" && byEmail != byMobile:
+	case byEmail != nil && byMobile != nil && *byEmail != *byMobile:
 		return "", ErrContactConflict
-	case byEmail != "":
-		return byEmail, nil
-	case byMobile != "":
-		return byMobile, nil
+	case byEmail != nil:
+		return *byEmail, nil
+	case byMobile != nil:
+		return *byMobile, nil
 	}
 
-	userID, err := CreateInvitedUser(ctx, db, email, mobile, fullName)
+	userID, err := auth.NewID(ctx, db)
+	if err != nil {
+		return "", err
+	}
+	err = CreateInvitedUser(ctx, db, userID, email, mobile, fullName)
 	if isUniqueViolation(err, "users_email_unique") || isUniqueViolation(err, "users_mobile_unique") {
 		return "", ErrContactConflict
 	}
@@ -250,12 +241,21 @@ func (s *Service) Accept(ctx context.Context, req AcceptRequest, userAgent strin
 			if err != nil {
 				return err
 			}
+			// users' RLS lets only the user themself update the row (000058):
+			// the invitee, for this one statement. Back to no user after, so
+			// the membership's history row records no actor, as before.
+			if err := database.SetTenant(ctx, tx, database.Tenant{OrgID: orgID, UserID: a.UserID}); err != nil {
+				return err
+			}
 			ok, err := SetPassword(ctx, tx, a.UserID, hash)
 			if err != nil {
 				return err
 			}
 			if !ok {
 				return ErrInvalidInvite
+			}
+			if err := database.SetTenant(ctx, tx, database.Tenant{OrgID: orgID}); err != nil {
+				return err
 			}
 		} else if !auth.CheckPassword(*a.PasswordHash, req.Password) {
 			return ErrWrongPassword

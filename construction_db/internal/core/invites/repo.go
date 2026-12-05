@@ -16,47 +16,30 @@ type DBTX interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-func FindUserIDByEmail(ctx context.Context, db DBTX, email string) (id string, err error) {
-	query := `
-		SELECT id FROM users
-		WHERE lower(email) = lower($1)
-	`
-
-	err = db.QueryRow(ctx, query, email).Scan(&id)
+// UserIDsByContact finds the users holding email and mobile (nil: none, or
+// not asked), in any organisation: through the SECURITY DEFINER
+// user_ids_by_contact (000058), since RLS hides users outside the tenant.
+func UserIDsByContact(ctx context.Context, db DBTX, email, mobile *string) (byEmail, byMobile *string, err error) {
+	err = db.QueryRow(ctx, `SELECT by_email::text, by_mobile::text FROM user_ids_by_contact($1, $2)`, email, mobile).
+		Scan(&byEmail, &byMobile)
 	if err != nil {
-		return "", fmt.Errorf("find user by email: %w", err)
+		return nil, nil, fmt.Errorf("user ids by contact: %w", err)
 	}
-
-	return id, nil
+	return byEmail, byMobile, nil
 }
 
-func FindUserIDByMobile(ctx context.Context, db DBTX, mobile string) (id string, err error) {
+// CreateInvitedUser inserts the user with an id chosen by the caller: the new
+// row isn't visible until its membership exists (users' RLS, 000058), so
+// RETURNING would fail.
+func CreateInvitedUser(ctx context.Context, db DBTX, userID string, email, mobile *string, fullName string) error {
 	query := `
-		SELECT id FROM users
-		WHERE mobile = $1
+		INSERT INTO users (id, email, mobile, full_name)
+		VALUES ($1, $2, $3, $4)
 	`
-	err = db.QueryRow(ctx, query, mobile).Scan(&id)
-
-	if err != nil {
-		return "", fmt.Errorf("find user id by mobile: %w", err)
+	if _, err := db.Exec(ctx, query, userID, email, mobile, fullName); err != nil {
+		return fmt.Errorf("create invited user: %w", err)
 	}
-
-	return id, nil
-}
-
-func CreateInvitedUser(ctx context.Context, db DBTX, email, mobile *string, fullName string) (userID string, err error) {
-	query := `
-		INSERT INTO users (email, mobile, full_name)
-		VALUES ($1, $2, $3)
-		RETURNING id
-	`
-	err = db.QueryRow(ctx, query, email, mobile, fullName).Scan(&userID)
-
-	if err != nil {
-		return "", fmt.Errorf("create invited user: %w", err)
-	}
-
-	return userID, nil
+	return nil
 }
 
 func UpsertInvitedMember(ctx context.Context, db DBTX, orgID, userID, role string) (bool, error) {

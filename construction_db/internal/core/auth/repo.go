@@ -45,22 +45,17 @@ func RefreshTokenTenant(ctx context.Context, db DBTX, tokenHash string) (orgID, 
 	return orgID, userID, nil
 }
 
-func CreateUser(ctx context.Context, db DBTX, fullName, email, passwordHash string) (userID string, err error) {
-
+// CreateUser inserts the user with an id chosen by the caller: under RLS
+// (000058) a RETURNING would need the row to be visible already.
+func CreateUser(ctx context.Context, db DBTX, userID, fullName, email, passwordHash string) error {
 	query := `
-		INSERT INTO users (email, full_name, password_hash)
-		VALUES($1, $2, $3)
-		RETURNING id
+		INSERT INTO users (id, email, full_name, password_hash)
+		VALUES ($1, $2, $3, $4)
 	`
-	err = db.QueryRow(ctx, query, email, fullName, passwordHash).Scan(
-		&userID,
-	)
-
-	if err != nil {
-		return "", fmt.Errorf("create user: %w", err)
+	if _, err := db.Exec(ctx, query, userID, email, fullName, passwordHash); err != nil {
+		return fmt.Errorf("create user: %w", err)
 	}
-
-	return userID, nil
+	return nil
 }
 
 func AddMember(ctx context.Context, db DBTX, orgID, userID, role string) error {
@@ -92,16 +87,15 @@ func CreateSite(ctx context.Context, db DBTX, orgID, regimeCode, name string) (s
 	return siteID, nil
 }
 
-func FindUserByEmail(ctx context.Context, db DBTX, email string) (*User, error) {
+// FindLoginUser finds a user by email or, if email is empty, by mobile, before
+// any tenant is known: through the SECURITY DEFINER login_user (000058), which
+// returns only the id, password hash and archived time.
+func FindLoginUser(ctx context.Context, db DBTX, email, mobile string) (*User, error) {
 	var u User
-	err := db.QueryRow(ctx,
-		`SELECT id, email, mobile, full_name, password_hash, archived_at
-		   FROM users
-		  WHERE lower(email) = lower($1)`,
-		email,
-	).Scan(&u.ID, &u.Email, &u.Mobile, &u.FullName, &u.PasswordHash, &u.ArchivedAt)
+	err := db.QueryRow(ctx, `SELECT id, password_hash, archived_at FROM login_user(NULLIF($1, ''), NULLIF($2, ''))`,
+		email, mobile).Scan(&u.ID, &u.PasswordHash, &u.ArchivedAt)
 	if err != nil {
-		return nil, fmt.Errorf("find user by email: %w", err)
+		return nil, fmt.Errorf("find login user: %w", err)
 	}
 	return &u, nil
 }
@@ -316,18 +310,4 @@ func GetMembership(ctx context.Context, db DBTX, orgID, userID string) (*Members
 	}
 
 	return &m, nil
-}
-
-func FindUserByMobile(ctx context.Context, db DBTX, mobile string) (*User, error) {
-	var u User
-	err := db.QueryRow(ctx,
-		`SELECT id, email, mobile, full_name, password_hash, archived_at
-		   FROM users
-		  WHERE mobile = $1`,
-		mobile,
-	).Scan(&u.ID, &u.Email, &u.Mobile, &u.FullName, &u.PasswordHash, &u.ArchivedAt)
-	if err != nil {
-		return nil, fmt.Errorf("find user by mobile: %w", err)
-	}
-	return &u, nil
 }

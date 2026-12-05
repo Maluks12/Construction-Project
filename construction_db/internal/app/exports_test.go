@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -337,7 +338,16 @@ func TestExportPack(t *testing.T) {
 	}
 	wantStatus(t, do(t, r, http.MethodPut, workerPath(f.worker), f.owner, map[string]any{"name": "Sipho Renamed"}), http.StatusOK)
 	wantStatus(t, do(t, r, http.MethodPatch, "/v1/sites/"+f.siteA, f.owner, map[string]any{"name": "Renamed site"}), http.StatusOK)
-	execAsTenant(t, org, 1, `UPDATE users SET full_name = 'Renamed Owner' WHERE id = $1`, f.ownerID)
+	// As the owner: users' RLS lets only you update yourself (000058).
+	if err := database.WithTenant(context.Background(), testPool, database.Tenant{OrgID: org, UserID: f.ownerID}, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(context.Background(), `UPDATE users SET full_name = 'Renamed Owner' WHERE id = $1`, f.ownerID)
+		if err == nil && tag.RowsAffected() != 1 {
+			err = fmt.Errorf("changed %d rows", tag.RowsAffected())
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("rename the owner: %v", err)
+	}
 	changeMember(t, r, f.owner, f.supervisorID, map[string]any{"role": "she_officer"})
 	wantStatus(t, do(t, r, http.MethodPut, signInPath(f.siteA, uuid.NewString()), f.owner,
 		signInBody(uuid.NewString(), clk.Earlier(time.Minute), map[string]any{"new_worker": map[string]any{"name": "Late Arrival"}})), http.StatusCreated)

@@ -73,13 +73,7 @@ func (s *Service) Login(ctx context.Context, req LoginRequest, userAgent string)
 
 	var tokens *TokenPair
 	err := database.WithTenant(ctx, s.pool, database.Tenant{}, func(tx pgx.Tx) error {
-		var user *User
-		var err error
-		if req.Email != "" {
-			user, err = FindUserByEmail(ctx, tx, req.Email)
-		} else {
-			user, err = FindUserByMobile(ctx, tx, req.Mobile)
-		}
+		user, err := FindLoginUser(ctx, tx, req.Email, req.Mobile)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrInvalidCredentials
 		}
@@ -166,15 +160,20 @@ func (s *Service) Signup(ctx context.Context, req SignupRequest, userAgent strin
 			return fmt.Errorf("signup: %w", err)
 		}
 
-		userID, err := CreateUser(ctx, tx, req.FullName, req.Email, hash)
+		// The user's id first too, and the tenant set to it, so the new row
+		// is visible to the rest of the transaction under users' RLS (000058).
+		userID, err := NewID(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("signup: %w", err)
+		}
+		if err := database.SetTenant(ctx, tx, database.Tenant{OrgID: orgID, UserID: userID}); err != nil {
+			return fmt.Errorf("signup: %w", err)
+		}
+		err = CreateUser(ctx, tx, userID, req.FullName, req.Email, hash)
 		if isEmailTaken(err) {
 			return ErrEmailTaken
 		}
 		if err != nil {
-			return fmt.Errorf("signup: %w", err)
-		}
-
-		if err := database.SetTenant(ctx, tx, database.Tenant{OrgID: orgID, UserID: userID}); err != nil {
 			return fmt.Errorf("signup: %w", err)
 		}
 		if err := AddMember(ctx, tx, orgID, userID, RoleOwner); err != nil {
